@@ -102,3 +102,14 @@ jobs:
               --notes "$NOTES" \
               --target "${{ github.sha }}"
           fi
+
+  sim-recon:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - name: Inspect simulator capabilities
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devices available | head -80
+          xcrun simctl list devicetypes | grep -i iPhone | tail -20
