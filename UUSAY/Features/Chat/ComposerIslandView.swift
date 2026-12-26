@@ -9,11 +9,11 @@ private struct LightboxTarget: Identifiable {
     let name: String
 }
 
-/// 单壳输入岛（最终定稿）：
-/// - 只有一个输入岛动态承载单行 / 最多 4 行 / 附件预览 / 语音聆听四种状态；
-/// - `+` 直接唤出系统原生液态玻璃菜单（照片 / 拍照 / 文件），不再向上展开托盘；
-/// - 权限「自主⌄」与「工作模式」位于输入岛上方的工具栏，不占用输入行；
-/// - 输入超过 4 行后内部滚动，按钮固定在输入岛底部，整体始终贴底向上生长。
+/// 单壳输入岛：
+/// - 空闲时略微收拢（46pt），聚焦/有内容时随键盘升起并展开到 52pt；
+/// - 单行 → 最多 4 行内部滚动，长文本按输入岛可用宽度自动换行；
+/// - `+` 弹出从输入岛底部向上生长的 Liquid Glass 菜单（照片 / 拍照 / 文件）；
+/// - 附件预览条与语音聆听都复用同一个玻璃壳。
 public struct ComposerIslandView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
@@ -51,10 +51,35 @@ public struct ComposerIslandView: View {
 
     private static var contentSpring: Animation { .snappy(duration: 0.24, extraBounce: 0) }
     private static var heightSpring: Animation { .snappy(duration: 0.20, extraBounce: 0) }
+    private static var morphSpring: Animation { .spring(response: 0.30, dampingFraction: 0.86) }
     private static let shellRadius: CGFloat = UUSAYRadius.xl
+    private static let collapsedSingleLineHeight: CGFloat = 46
     private static let singleLineHeight: CGFloat = 52
     private static let textVerticalPadding: CGFloat = 16
+    private static let collapsedTextVerticalPadding: CGFloat = 13.5
     private static let maxInputLines: Int = 4
+
+    /// Idle composer tucks in slightly; tapping / typing / attaching grows the same
+    /// shell into the full 52pt bar while it rises with the keyboard.
+    private var isExpanded: Bool {
+        isInputFocused
+            || !store.chat.inputText.isEmpty
+            || !store.chat.attachments.isEmpty
+            || store.chat.isEditing
+            || isVoiceSessionActive
+    }
+
+    private var currentSingleLineHeight: CGFloat {
+        isExpanded ? Self.singleLineHeight : Self.collapsedSingleLineHeight
+    }
+
+    private var rowVerticalPadding: CGFloat {
+        isExpanded ? Self.textVerticalPadding : Self.collapsedTextVerticalPadding
+    }
+
+    private var controlTopPadding: CGFloat {
+        max(0, (currentSingleLineHeight - UUSAYSize.control) / 2)
+    }
 
     private var effectiveFontSize: CGFloat {
         inputFontSize * store.prefs.textScale
@@ -86,6 +111,7 @@ public struct ComposerIslandView: View {
             .animation(Self.contentSpring, value: store.chat.attachments.count)
             .animation(Self.contentSpring, value: isVoiceSessionActive)
             .animation(Self.heightSpring, value: textViewHeight)
+            .animation(Self.morphSpring, value: isExpanded)
             .animation(Self.contentSpring, value: canSend)
             .onChange(of: plusChoice) { _, choice in
                 guard let choice else { return }
@@ -242,8 +268,9 @@ public struct ComposerIslandView: View {
                     isFocused: $isInputFocused,
                     proxy: textProxy
                 )
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: max(textViewHeight, 20))
-                .padding(.vertical, Self.textVerticalPadding)
+                .padding(.vertical, rowVerticalPadding)
                 .padding(.leading, 2)
                 .padding(.trailing, trailingReserve + UUSAYSpacing.xxs)
                 .overlay(alignment: .topLeading) {
@@ -252,7 +279,7 @@ public struct ComposerIslandView: View {
                             .font(.system(size: effectiveFontSize))
                             .foregroundStyle(Color(uiColor: .placeholderText))
                             .lineLimit(1)
-                            .padding(.top, Self.textVerticalPadding)
+                            .padding(.top, rowVerticalPadding)
                             .padding(.leading, 2)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
@@ -261,18 +288,18 @@ public struct ComposerIslandView: View {
 
                 trailingInputControls
                     .frame(height: UUSAYSize.control, alignment: .bottom)
-                    .padding(.bottom, UUSAYSpacing.xxs)
+                    .padding(.bottom, controlTopPadding)
             }
-            .frame(minHeight: Self.singleLineHeight, alignment: .top)
+            .frame(maxWidth: .infinity, minHeight: currentSingleLineHeight, alignment: .top)
         }
-        .frame(minHeight: Self.singleLineHeight)
+        .frame(minHeight: currentSingleLineHeight)
         .padding(.horizontal, UUSAYSpacing.xs)
     }
 
     private var plusMenu: some View {
         Button {
             HapticsEngine.button(store.prefs, style: .light)
-            withAnimation(.snappy(duration: 0.22, extraBounce: 0.04)) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
                 showPlusMenu.toggle()
             }
         } label: {
@@ -285,7 +312,7 @@ public struct ComposerIslandView: View {
         }
         .buttonStyle(.plain)
         .tint(.primary)
-        .padding(.top, UUSAYSpacing.xxs)
+        .padding(.top, controlTopPadding)
         .accessibilityLabel(showPlusMenu ? "关闭添加菜单" : "添加照片、拍照或文件")
         .accessibilityIdentifier("composer.plus")
     }
@@ -745,6 +772,8 @@ private struct ComposerTextView: UIViewRepresentable {
         tv.alwaysBounceVertical = false
         tv.showsVerticalScrollIndicator = false
         tv.isDirectionalLockEnabled = true
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tv.setContentHuggingPriority(.defaultLow, for: .horizontal)
         tv.font = .systemFont(ofSize: fontSize)
         tv.text = text
         tv.accessibilityIdentifier = "composer.input"
@@ -973,7 +1002,9 @@ public enum PlusMenuChoice {
 }
 
 struct PlusAttachmentMenuView: View {
-    static let height: CGFloat = 154
+    /// ChatGPT-style growing glass panel: ~288pt wide, 60pt rows, circular
+    /// 40pt icon wells, no separators, bottom edge sits on the input island.
+    static let height: CGFloat = 200
 
     let onPhotos: () -> Void
     let onCamera: () -> Void
@@ -983,38 +1014,35 @@ struct PlusAttachmentMenuView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            row(icon: "camera", title: "相机", id: "camera", action: onCamera)
             row(icon: "photo.on.rectangle", title: "照片", id: "photos", action: onPhotos)
-            rowDivider
-            row(icon: "camera", title: "拍照", id: "camera", action: onCamera)
-            rowDivider
             row(icon: "paperclip", title: "文件", id: "files", action: onFiles)
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 10)
         .frame(height: Self.height)
-        .uusayGlassRect(cornerRadius: 26, interactive: false)
-        .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.16), radius: 24, x: 0, y: 10)
-    }
-
-    private var rowDivider: some View {
-        Rectangle()
-            .fill(UUSAYTheme.hairline(scheme))
-            .frame(height: 0.6)
-            .padding(.horizontal, 16)
+        .uusayGlassRect(cornerRadius: 34, interactive: false)
+        .shadow(color: .black.opacity(scheme == .dark ? 0.38 : 0.10), radius: 28, x: 0, y: 10)
     }
 
     private func row(icon: String, title: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 Image(systemName: icon)
                     .font(.system(size: 18, weight: .medium))
-                    .frame(width: 22, height: 22)
+                    .foregroundStyle(.primary)
+                    .frame(width: 40, height: 40)
+                    .background(
+                        Circle().fill(
+                            scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.055)
+                        )
+                    )
                 Text(title)
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(.primary)
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(.primary)
             .padding(.horizontal, 16)
-            .frame(height: 46)
+            .frame(height: 60)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

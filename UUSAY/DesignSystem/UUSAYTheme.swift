@@ -56,7 +56,7 @@ public enum UUSAYTheme {
     public static let cardCornerRadius: CGFloat = UUSAYRadius.lg
     public static let popoverCornerRadius: CGFloat = UUSAYRadius.lg
     public static let sheetCornerRadius: CGFloat = UUSAYRadius.xxl
-    public static let drawerCardRadius: CGFloat = 42
+    public static let drawerCardRadius: CGFloat = 54
     public static let screenSideMargin: CGFloat = UUSAYSpacing.md
     public static let minTouchTarget: CGFloat = UUSAYSize.control
 

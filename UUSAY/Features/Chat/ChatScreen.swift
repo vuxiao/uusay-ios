@@ -135,19 +135,6 @@ public struct ChatScreen: View {
             // The orb must live in the full-screen layer, not inside the bottom
             // safe-area bar: the bar's hosting container clips touches that fall
             // outside its own bounds, leaving a visible but untappable button.
-            // When the sidebar drawer is engaged, the pushed workspace reads as
-            // a clean rounded card (like the reference): give its header band an
-            // opaque surface so the corner mask never shows as a white patch
-            // over blurred message content.
-            if store.isSidebarOpen {
-                UUSAYTheme.surfaceBackground(scheme)
-                    .frame(height: windowTopInset + UUSAYSize.control + UUSAYSpacing.xs * 2)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .allowsHitTesting(false)
-                    .zIndex(29)
-                    .transition(.opacity)
-            }
-
             ChatScrollOrbLayer(model: scrollModel)
                 .ignoresSafeArea()
                 .zIndex(30)
@@ -221,17 +208,21 @@ public struct ChatScreen: View {
         )
     }
 
-    // MARK: - Plus Attachment Menu (anchored above +, growing up-right, island stays visible)
+    // MARK: - Plus Attachment Menu (grows out of the island, bottom-aligned with it)
 
     private var plusMenuLayer: some View {
         GeometryReader { geo in
             if showPlusMenu, scrollModel.composerGlobalFrame != .zero {
                 let frame = scrollModel.composerGlobalFrame
-                let panelWidth: CGFloat = 226
+                let panelWidth: CGFloat = 288
                 let panelHeight = PlusAttachmentMenuView.height
-                let leading = min(max(frame.minX + Self.composerInset + 8, 12), geo.size.width - panelWidth - 12)
-                let bottomY = frame.minY - 4
-                let centerY = bottomY - 8 - panelHeight / 2
+                let leading = min(max(frame.minX + Self.composerInset, 12), geo.size.width - panelWidth - 12)
+                // The island frame is measured on ComposerIslandView itself (before
+                // keyboard padding), so maxY is the bottom edge of the glass shell.
+                // Aligning the panel bottom there makes the menu appear to grow out
+                // of the composer and cover its left side, exactly like the reference.
+                let bottomY = frame.maxY
+                let centerY = bottomY - panelHeight / 2
 
                 ZStack(alignment: .topLeading) {
                     Color.black.opacity(0.001)
@@ -243,9 +234,9 @@ public struct ChatScreen: View {
                         onCamera: { pickFromPlusMenu(.camera) },
                         onFiles: { pickFromPlusMenu(.files) }
                     )
-                    .frame(width: panelWidth)
+                    .frame(width: panelWidth, height: panelHeight)
                     .position(x: leading + panelWidth / 2, y: centerY)
-                    .transition(.scale(scale: 0.86, anchor: .bottomLeading).combined(with: .opacity))
+                    .transition(.scale(scale: 0.18, anchor: .bottomLeading).combined(with: .opacity))
                 }
                 .ignoresSafeArea()
             }
@@ -256,7 +247,7 @@ public struct ChatScreen: View {
     private static let composerInset: CGFloat = 12
 
     private func closePlusMenu() {
-        withAnimation(.snappy(duration: 0.20, extraBounce: 0)) {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
             showPlusMenu = false
         }
     }
@@ -274,13 +265,14 @@ public struct ChatScreen: View {
             showPlusMenu: $showPlusMenu,
             plusChoice: $plusMenuChoice
         )
-            .padding(.top, UUSAYSpacing.xs)
-            .padding(.bottom, keyboardLift)
             .onGeometryChange(for: CGRect.self) { geo in
                 geo.frame(in: .global)
             } action: { frame in
                 scrollModel.composerGlobalFrame = frame
             }
+            .padding(.top, UUSAYSpacing.xs)
+            .padding(.bottom, keyboardLift)
+            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: keyboardLift)
     }
 
     // MARK: - Floating Liquid Glass Top Bar (Unified Native Menu!)
@@ -311,7 +303,7 @@ public struct ChatScreen: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .frame(minWidth: UUSAYSize.control, minHeight: UUSAYSize.control)
+                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                 .uusayGlassCircle(interactive: true)
                 .accessibilityLabel("打开侧边栏")
 
@@ -320,19 +312,27 @@ public struct ChatScreen: View {
                 // 多代理协作 / 标准模式 互斥切换
                 // 权限模式 → 三种权限子菜单
                 Menu {
-                    if store.availableModelOptions.isEmpty {
-                        Button {
-                            store.push(.providers)
-                        } label: {
-                            Label("暂未配置，点此添加接口", systemImage: "plus.circle")
-                        }
-                    } else {
-                        Picker("切换模型", selection: modelSelectionBinding) {
+                    Menu {
+                        if store.availableModelOptions.isEmpty {
+                            Button {
+                                store.push(.providers)
+                            } label: {
+                                Label("暂未配置，点此添加接口", systemImage: "plus.circle")
+                            }
+                        } else {
                             ForEach(store.availableModelOptions) { opt in
-                                Text(opt.model).tag(opt.id)
+                                Button {
+                                    Task { await store.selectModel(opt) }
+                                } label: {
+                                    Label(
+                                        opt.model,
+                                        systemImage: opt.id == selectedModelOptionID ? "checkmark" : "circle"
+                                    )
+                                }
                             }
                         }
-                        .pickerStyle(.menu)
+                    } label: {
+                        Label("切换模型", systemImage: "cpu")
                     }
 
                     Divider()
@@ -359,12 +359,21 @@ public struct ChatScreen: View {
 
                     Divider()
 
-                    Picker("权限模式", selection: autonomySelectionBinding) {
+                    Menu {
                         ForEach(AutonomyMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                            Button {
+                                guard mode != store.autonomyMode else { return }
+                                Task { await store.setAutonomyMode(mode) }
+                            } label: {
+                                Label(
+                                    mode.title,
+                                    systemImage: mode == store.autonomyMode ? "checkmark" : "circle"
+                                )
+                            }
                         }
+                    } label: {
+                        Label("权限模式", systemImage: "shield")
                     }
-                    .pickerStyle(.menu)
                 } label: {
                     HStack(spacing: UUSAYSpacing.xs) {
                         UUSAYPrismMark(size: UUSAYSize.avatar24, accent: store.prefs.accentTheme.color)
@@ -378,7 +387,7 @@ public struct ChatScreen: View {
                             .frame(width: UUSAYSize.icon16, height: UUSAYSize.icon16)
                     }
                     .padding(.horizontal, UUSAYSpacing.sm)
-                    .frame(minHeight: UUSAYSize.control)
+                    .frame(height: UUSAYSize.control)
                     .contentShape(Capsule())
                 }
                 .tint(.primary)
@@ -453,6 +462,7 @@ public struct ChatScreen: View {
                 }
                 .tint(.primary)
                 .padding(.horizontal, UUSAYSpacing.xxs)
+                .frame(height: UUSAYSize.control)
                 .uusayGlassCapsule(interactive: true)
             }
             .padding(.horizontal, UUSAYSpacing.md)

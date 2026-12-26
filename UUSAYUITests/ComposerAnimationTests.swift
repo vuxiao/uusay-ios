@@ -107,7 +107,27 @@ final class ComposerAnimationTests: XCTestCase {
         XCTAssertFalse(app.buttons["思考过程"].exists, "in-session display toggles must be moved to Settings")
         XCTAssertFalse(app.buttons["完成后自动折叠"].exists, "in-session display toggles must be moved to Settings")
         attachScreenshot("top-glass-menu")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).tap()
+
+        app.buttons["切换模型"].tap()
+        XCTAssertTrue(
+            app.buttons["暂未配置，点此添加接口"].waitForExistence(timeout: 4),
+            "model row must open a native submenu"
+        )
+        attachScreenshot("top-menu-model-submenu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82)).tap()
+        sleep(1)
+        if app.buttons["切换模型"].exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82)).tap()
+            sleep(1)
+        }
+        trigger.tap()
+        XCTAssertTrue(app.buttons["权限模式"].waitForExistence(timeout: 4))
+        app.buttons["权限模式"].tap()
+        XCTAssertTrue(app.buttons["只读观察"].waitForExistence(timeout: 4), "permission submenu should list observe-only")
+        XCTAssertTrue(app.buttons["询问确认"].exists, "permission submenu should list ask-first")
+        XCTAssertTrue(app.buttons["自主执行"].exists, "permission submenu should list autonomous")
+        attachScreenshot("top-menu-permission-submenu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82)).tap()
         sleep(1)
         XCTAssertFalse(app.buttons["切换模型"].exists)
     }
@@ -153,6 +173,29 @@ final class ComposerAnimationTests: XCTestCase {
         XCTAssertLessThanOrEqual(grownHeight, maxRowHeight, "input should cap at four visible lines and scroll internally")
     }
 
+    func testComposerWrapsLongSingleLine() throws {
+        let app = launchApp()
+        let input = inputField(in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 15), "composer input should exist")
+        let plus = plusButton(in: app)
+        XCTAssertTrue(plus.exists, "plus button should exist")
+
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), "software keyboard should be visible")
+        sleep(1)
+        let focusedPlusY = plus.frame.midY
+
+        input.typeText("This is one long sentence typed without pressing return so the composer must wrap it inside the available width instead of growing sideways off the screen.")
+        sleep(1)
+
+        let send = element("composer.send", in: app)
+        XCTAssertTrue(send.waitForExistence(timeout: 3), "send button should appear for long text")
+        attachScreenshot("composer-wrapped-long-line")
+        XCTAssertLessThan(plus.frame.midY, focusedPlusY - 12, "long single-line text should wrap and grow upward")
+        XCTAssertLessThanOrEqual(send.frame.maxX, app.frame.width - 8, "composer controls must remain inside the screen")
+        XCTAssertLessThanOrEqual(input.frame.maxX, app.frame.width - 40, "text view must stay inside the island instead of extending past the screen")
+    }
+
     func testTopBarStaysFixedWhenKeyboardOpens() throws {
         let app = launchApp()
         let topButton = app.buttons["打开侧边栏"]
@@ -186,6 +229,15 @@ final class ComposerAnimationTests: XCTestCase {
         let settingsButton = app.buttons["打开设置"]
         XCTAssertTrue(settingsButton.waitForExistence(timeout: 5), "sidebar settings avatar should exist")
         attachScreenshot("sidebar-open")
+
+        let searchButton = app.buttons["搜索对话与工作区"]
+        if searchButton.exists {
+            XCTAssertLessThanOrEqual(
+                abs(searchButton.frame.midY - sidebarButton.frame.midY),
+                1.5,
+                "sidebar search glass button must share the top-bar baseline"
+            )
+        }
 
         let screenWidth = app.frame.width
         XCTAssertLessThan(

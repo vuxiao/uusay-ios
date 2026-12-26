@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 public extension View {
     /// Shared destination router mounted on BOTH the main workspace NavigationStack
@@ -60,43 +61,75 @@ public struct RootContainerView: View {
                 let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
                 let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
 
+                // The sidebar is the deeper layer: it drifts with a stronger
+                // parallax and settles flat at full progress, while the workspace
+                // card above it narrows slightly and carries a long soft shadow.
                 CommandSidebarView()
                     .frame(width: sidebarWidth, height: geo.size.height)
-                    .opacity(0.72 + 0.28 * progress)
-                    .offset(x: -18 * (1 - progress))
+                    .scaleEffect(x: 0.95 + 0.05 * progress, y: 1, anchor: .trailing)
+                    .opacity(0.58 + 0.42 * progress)
+                    .offset(x: -sidebarWidth * 0.10 * (1 - progress))
+                    .overlay(
+                        Color.black
+                            .opacity((scheme == .dark ? 0.16 : 0.035) * progress)
+                            .allowsHitTesting(false)
+                    )
                     .allowsHitTesting(progress > 0.15 && !store.isSidebarSearchActive)
                     .accessibilityHidden(progress < 0.99)
             }
 
-            // Full-height rounded card silhouette. The workspace is translated to
-            // the right as a whole; its Liquid Glass descendants cannot be clipped
-            // (clipping kills backdrop sampling), so this sibling paints the card
-            // body + corner masking outside the rounded silhouette instead.
+            // Rounded floating card silhouette + depth shadow behind the pushed
+            // workspace. At full progress the card is also narrowed horizontally
+            // (not vertically, so the top bar stays on the exact same baseline as
+            // the sidebar controls) and lifted by a long soft shadow.
             GeometryReader { fullGeo in
                 let sidebarWidth = Self.sidebarWidth(for: fullGeo.size.width)
                 let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
                 let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
+                let scaleX = Self.cardScaleX(progress: progress)
+                let cardTranslateX = Self.cardTranslateX(
+                    progress: progress,
+                    sidebarWidth: sidebarWidth,
+                    screenWidth: fullGeo.size.width,
+                    scaleX: scaleX
+                )
 
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(UUSAYTheme.surfaceBackground(scheme))
                     .frame(width: fullGeo.size.width, height: fullGeo.size.height)
                     .shadow(
-                        color: .black.opacity((scheme == .dark ? 0.34 : 0.12) * progress),
-                        radius: 9,
-                        x: -2,
+                        color: .black.opacity((scheme == .dark ? 0.55 : 0.19) * progress),
+                        radius: 28,
+                        x: -12,
                         y: 0
                     )
-                    .offset(x: progress * sidebarWidth)
+                    .shadow(
+                        color: .black.opacity((scheme == .dark ? 0.32 : 0.075) * progress),
+                        radius: 56,
+                        x: -6,
+                        y: 0
+                    )
+                    .scaleEffect(x: scaleX, y: 1, anchor: .center)
+                    .offset(x: cardTranslateX)
             }
             .ignoresSafeArea(.container, edges: .all)
             .allowsHitTesting(false)
 
-            // Active workspace: pushed right with the drawer progress, no scale,
-            // no clipping ancestor (so Liquid Glass keeps sampling).
+            // Active workspace: pushed right with the drawer progress. The card is
+            // clipped to its full-screen rounded silhouette while the drawer is
+            // engaged, so there is never a white corner patch painted over content.
             GeometryReader { geo in
                 let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
                 let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
-                let cardTranslateX = progress * sidebarWidth
+                let scaleX = Self.cardScaleX(progress: progress)
+                let cardTranslateX = Self.cardTranslateX(
+                    progress: progress,
+                    sidebarWidth: sidebarWidth,
+                    screenWidth: geo.size.width,
+                    scaleX: scaleX
+                )
+                let radius = profileCardRadius(progress: progress)
+                let insets = Self.windowSafeInsets
 
                 NavigationStack(path: $appStore.path) {
                     activeWorkspaceRoot
@@ -104,6 +137,13 @@ public struct RootContainerView: View {
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
                 .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
+                .clipShape(
+                    DrawerCardClipShape(
+                        radius: radius,
+                        topOverflow: insets.top,
+                        bottomOverflow: insets.bottom
+                    )
+                )
                 // Keep the chat workspace on a fixed full-screen canvas while the
                 // keyboard is up; ChatScreen lifts only the composer itself, so the
                 // top bar and message canvas never inherit a moving safe area.
@@ -117,6 +157,7 @@ public struct RootContainerView: View {
                             }
                     }
                 }
+                .scaleEffect(x: scaleX, y: 1, anchor: .center)
                 .offset(x: cardTranslateX)
                 .gesture(drawerDrag(sidebarWidth: sidebarWidth))
             }
@@ -129,16 +170,19 @@ public struct RootContainerView: View {
                 let sidebarWidth = Self.sidebarWidth(for: fullGeo.size.width)
                 let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
                 let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
+                let scaleX = Self.cardScaleX(progress: progress)
+                let cardTranslateX = Self.cardTranslateX(
+                    progress: progress,
+                    sidebarWidth: sidebarWidth,
+                    screenWidth: fullGeo.size.width,
+                    scaleX: scaleX
+                )
 
-                ZStack {
-                    DrawerCornerBiteShape(radius: radius)
-                        .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
-
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(UUSAYTheme.hairline(scheme).opacity(progress), lineWidth: 0.75)
-                }
-                .frame(width: fullGeo.size.width, height: fullGeo.size.height)
-                .offset(x: progress * sidebarWidth)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(UUSAYTheme.hairline(scheme).opacity(progress), lineWidth: 0.75)
+                    .frame(width: fullGeo.size.width, height: fullGeo.size.height)
+                    .scaleEffect(x: scaleX, y: 1, anchor: .center)
+                    .offset(x: cardTranslateX)
             }
             .ignoresSafeArea(.container, edges: .all)
             .allowsHitTesting(false)
@@ -265,6 +309,34 @@ public struct RootContainerView: View {
         return max(0, min(1, raw))
     }
 
+    private func profileCardRadius(progress: CGFloat) -> CGFloat {
+        progress * UUSAYTheme.drawerCardRadius
+    }
+
+    /// Subtle horizontal recede that makes the workspace read as a raised card
+    /// above the sidebar without shifting the top-bar baseline vertically.
+    private static func cardScaleX(progress: CGFloat) -> CGFloat {
+        1 - 0.055 * progress
+    }
+
+    private static func cardTranslateX(
+        progress: CGFloat,
+        sidebarWidth: CGFloat,
+        screenWidth: CGFloat,
+        scaleX: CGFloat
+    ) -> CGFloat {
+        // Compensate for the centered horizontal scale so the card's visible
+        // left edge lands exactly at the sidebar width throughout the gesture.
+        progress * sidebarWidth - (1 - scaleX) * screenWidth / 2
+    }
+
+    private static var windowSafeInsets: UIEdgeInsets {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .compactMap { $0.keyWindow }
+            .first?.safeAreaInsets ?? .zero
+    }
+
     @ViewBuilder
     private var activeWorkspaceRoot: some View {
         switch store.activeTab {
@@ -282,10 +354,11 @@ public struct RootContainerView: View {
     }
 }
 
-/// Even-odd filled rectangle minus a rounded rectangle: paints only the four little
-/// corner regions outside the rounded card, revealing the sidebar canvas underneath.
-private struct DrawerCornerBiteShape: Shape {
+/// Full-screen rounded card silhouette used to clip the pushed workspace.
+private struct DrawerCardClipShape: Shape {
     var radius: CGFloat
+    var topOverflow: CGFloat
+    var bottomOverflow: CGFloat
 
     var animatableData: CGFloat {
         get { radius }
@@ -293,13 +366,12 @@ private struct DrawerCornerBiteShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.addRect(rect)
-        path.addRoundedRect(
-            in: rect,
-            cornerSize: CGSize(width: radius, height: radius),
-            style: .continuous
+        let full = CGRect(
+            x: rect.minX,
+            y: rect.minY - topOverflow,
+            width: rect.width,
+            height: rect.height + topOverflow + bottomOverflow
         )
-        return path
+        return RoundedRectangle(cornerRadius: max(0, radius), style: .continuous).path(in: full)
     }
 }

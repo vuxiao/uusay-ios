@@ -125,16 +125,19 @@ public struct GlassOrbButton: View {
 // MARK: - Minimal Two-Line Sidebar Icon (=)
 
 public struct SidebarLinesIcon: View {
+    @Environment(\.colorScheme) private var scheme
+
     public init() {}
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Capsule()
+                .fill(scheme == .dark ? Color.white.opacity(0.78) : Color(white: 0.48))
                 .frame(width: 17, height: 2)
             Capsule()
+                .fill(scheme == .dark ? Color.white.opacity(0.78) : Color(white: 0.48))
                 .frame(width: 12, height: 2)
         }
-        .foregroundStyle(.primary)
     }
 }
 

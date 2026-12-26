@@ -246,7 +246,9 @@ public struct CommandSidebarView: View {
         }
         .frame(height: UUSAYSize.control)
         .padding(.horizontal, UUSAYSpacing.md)
-        .padding(.top, UUSAYSpacing.xxs)
+        // Matches the main card top bar's 8pt top padding so the search glass
+        // circle and the card's top controls share the exact same horizontal line.
+        .padding(.top, UUSAYSpacing.xs)
         .padding(.bottom, UUSAYSpacing.xs)
     }
 
