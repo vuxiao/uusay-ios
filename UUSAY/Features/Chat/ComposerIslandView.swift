@@ -433,8 +433,20 @@ public struct ComposerIslandView: View {
                                 isInputFocused = false
                                 HapticsEngine.voice(store.prefs)
                                 let ok = await store.voice.start(localeIdentifier: store.prefs.voiceLocale, holdMode: true)
-                                if !ok, let err = store.voice.errorMessage {
-                                    store.showToast(err, isError: true)
+                                if !ok {
+                                    if let err = store.voice.errorMessage {
+                                        store.showToast(err, isError: true)
+                                    }
+                                    return
+                                }
+                                // 手指在首次授权弹窗 / 启动期间已经松开：不能把录音留在后台空转，
+                                // 有识别结果就直接发送，没有就取消。
+                                if !didTriggerHold && store.voice.isHoldMode {
+                                    if store.voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        store.voice.cancel()
+                                    } else {
+                                        finishVoice(forceAutoSend: true)
+                                    }
                                 }
                             }
                         }
@@ -679,10 +691,11 @@ public struct ComposerIslandView: View {
 
     private func loadPhotos(_ items: [PhotosPickerItem]) async {
         for item in items {
-            if let data = try? await item.loadTransferable(type: Data.self) {
-                let name = "img_\(Int(Date().timeIntervalSince1970))_\(Int.random(in: 100...999)).jpg"
-                store.chat.attachments.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
-            }
+            guard let raw = try? await item.loadTransferable(type: Data.self) else { continue }
+            // 相册原图可能是 HEIC：统一转码并缩到 2048px 内的 JPEG，避免「.jpg 扩展名 + HEIC 字节」被上游拒收。
+            let data = UIImage(data: raw)?.uusayJPEGData() ?? raw
+            let name = "img_\(Int(Date().timeIntervalSince1970))_\(Int.random(in: 100...999)).jpg"
+            store.chat.attachments.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
         }
         photoItems = []
     }

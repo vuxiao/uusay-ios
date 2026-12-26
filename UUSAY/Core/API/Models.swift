@@ -600,7 +600,7 @@ public struct OutboxItemDTO: Sendable, Codable, Identifiable, Equatable {
     public let domain: String
     public let reason: String
     public let diffPreview: String
-    public let status: String
+    public var status: String
     public let resultSummary: String
     public let backupId: String?
 

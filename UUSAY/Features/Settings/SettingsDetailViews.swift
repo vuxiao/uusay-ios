@@ -331,6 +331,13 @@ public struct SecuritySettingsView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
             }
+            .onChange(of: prefs.faceIDLockEnabled) { _, enabled in
+                // 设备没有设置锁屏密码时无法评估 deviceOwnerAuthentication，不允许开启假锁。
+                if enabled && !BiometricAuth.canUseBiometrics() {
+                    prefs.faceIDLockEnabled = false
+                    store.showToast("请先在系统设置中为设备设置锁屏密码，再开启面容锁定", isError: true)
+                }
+            }
         }
     }
 }

@@ -10,6 +10,8 @@ public struct ChatScreen: View {
     @State private var showSessionFilesSheet = false
     @State private var showRenameAlert = false
     @State private var renameText = ""
+    @State private var showDeleteConfirm = false
+    @State private var currentSessionIdForDeletion: String?
 
     public init() {}
 
@@ -67,7 +69,7 @@ public struct ChatScreen: View {
                                         Task { await store.chat.forkAt(messageId: msg.id, store: store) }
                                     },
                                     onRetry: {
-                                        Task { await store.chat.retryLast(store: store) }
+                                        Task { await store.chat.retryTurn(messageId: msg.id, store: store) }
                                     }
                                 )
                                 .id(msg.id)
@@ -191,6 +193,19 @@ public struct ChatScreen: View {
                 }
             }
             .presentationDetents([.medium, .large])
+        }
+        .confirmationDialog("删除当前对话？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let sid = currentSessionIdForDeletion {
+                    Task { await store.deleteSession(SessionSummary(id: sid, title: store.chat.sessionTitle)) }
+                }
+                currentSessionIdForDeletion = nil
+            }
+            Button("取消", role: .cancel) {
+                currentSessionIdForDeletion = nil
+            }
+        } message: {
+            Text("删除后服务端记录不可恢复。")
         }
         .alert("重命名对话", isPresented: $showRenameAlert) {
             TextField("新标题", text: $renameText)
@@ -383,9 +398,8 @@ public struct ChatScreen: View {
                         if let sid = store.chat.sessionId {
                             Divider()
                             Button(role: .destructive) {
-                                Task {
-                                    await store.deleteSession(SessionSummary(id: sid, title: store.chat.sessionTitle))
-                                }
+                                currentSessionIdForDeletion = sid
+                                showDeleteConfirm = true
                             } label: {
                                 Label("删除当前对话", systemImage: "trash")
                             }

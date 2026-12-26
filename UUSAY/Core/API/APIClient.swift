@@ -53,6 +53,14 @@ public actor APIClient {
         self.token = token.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// 把任意字符串安全编码为单个 URL 路径段（`/`、`?`、`#`、中文、空格都会被转义），
+    /// 防止会话 id / 技能名等拼进 path 后破坏路由。
+    static func pathSegment(_ raw: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#;%")
+        return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
+    }
+
     // MARK: - Core Request Builder
 
     private func makeURL(path: String, query: [URLQueryItem] = []) throws -> URL {
@@ -105,7 +113,8 @@ public actor APIClient {
             throw APIError.unauthorized
         }
         if http.statusCode == 409 {
-            let msg = (try? decoder.decode(ErrorEnvelope.self, from: data))?.error ?? ""
+            let env = try? decoder.decode(ErrorEnvelope.self, from: data)
+            let msg = env?.error ?? env?.message ?? ""
             throw APIError.conflict(message: msg)
         }
         if !(200...299).contains(http.statusCode) {
@@ -219,15 +228,15 @@ public actor APIClient {
     }
 
     public func getSession(id: String) async throws -> SessionDetail {
-        try await requestJSON(path: "/api/sessions/\(id)")
+        try await requestJSON(path: "/api/sessions/\(Self.pathSegment(id))")
     }
 
     public func deleteSession(id: String) async throws {
-        let _: JSONValue = try await requestJSON(method: "DELETE", path: "/api/sessions/\(id)")
+        let _: JSONValue = try await requestJSON(method: "DELETE", path: "/api/sessions/\(Self.pathSegment(id))")
     }
 
     public func compactSession(id: String) async throws -> JSONValue {
-        try await requestJSON(method: "POST", path: "/api/sessions/\(id)/compact")
+        try await requestJSON(method: "POST", path: "/api/sessions/\(Self.pathSegment(id))/compact")
     }
 
     public func forkSession(id: String, messageCount: Int, title: String? = nil) async throws -> SessionDetail {
@@ -237,7 +246,7 @@ public actor APIClient {
         }
         return try await requestJSON(
             method: "POST",
-            path: "/api/sessions/\(id)/fork",
+            path: "/api/sessions/\(Self.pathSegment(id))/fork",
             bodyData: encode(Body(message_count: messageCount, title: title))
         )
     }
@@ -246,7 +255,7 @@ public actor APIClient {
         struct Body: Encodable { let message_count: Int }
         return try await requestJSON(
             method: "POST",
-            path: "/api/sessions/\(id)/rewind",
+            path: "/api/sessions/\(Self.pathSegment(id))/rewind",
             bodyData: encode(Body(message_count: messageCount))
         )
     }
@@ -259,18 +268,18 @@ public actor APIClient {
         }
         let _: JSONValue = try await requestJSON(
             method: "POST",
-            path: "/api/sessions/\(id)/steer",
+            path: "/api/sessions/\(Self.pathSegment(id))/steer",
             bodyData: encode(Body(abort: mode == "abort_executing", mode: mode, instruction: instruction))
         )
     }
 
     public func getSessionGrants(id: String) async throws -> [String] {
-        let resp: SessionGrantsResponse = try await requestJSON(path: "/api/sessions/\(id)/grants")
+        let resp: SessionGrantsResponse = try await requestJSON(path: "/api/sessions/\(Self.pathSegment(id))/grants")
         return resp.grants
     }
 
     public func clearSessionGrants(id: String) async throws {
-        let _: JSONValue = try await requestJSON(method: "DELETE", path: "/api/sessions/\(id)/grants")
+        let _: JSONValue = try await requestJSON(method: "DELETE", path: "/api/sessions/\(Self.pathSegment(id))/grants")
     }
 
     public func makeChatRequest(
@@ -295,7 +304,7 @@ public actor APIClient {
             profile: profile,
             attached_files: attachedFiles
         ))
-        var req = try makeRequest(method: "POST", path: "/api/sessions/\(sessionId)/chat", body: body)
+        var req = try makeRequest(method: "POST", path: "/api/sessions/\(Self.pathSegment(sessionId))/chat", body: body)
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         req.timeoutInterval = 360
         return req
@@ -371,16 +380,16 @@ public actor APIClient {
     }
 
     public func deleteProvider(id: String) async throws {
-        let _: JSONValue = try await requestJSON(method: "DELETE", path: "/api/providers/\(id)")
+        let _: JSONValue = try await requestJSON(method: "DELETE", path: "/api/providers/\(Self.pathSegment(id))")
     }
 
     public func testProvider(id: String) async throws -> String {
-        let r: SimpleOKResponse = try await requestJSON(method: "POST", path: "/api/providers/\(id)/test")
+        let r: SimpleOKResponse = try await requestJSON(method: "POST", path: "/api/providers/\(Self.pathSegment(id))/test")
         return r.message ?? "连接正常"
     }
 
     public func fetchProviderModels(id: String) async throws -> FetchModelsResponse {
-        try await requestJSON(method: "POST", path: "/api/providers/\(id)/models")
+        try await requestJSON(method: "POST", path: "/api/providers/\(Self.pathSegment(id))/models")
     }
 
     // MARK: - Outbox Approvals
@@ -396,17 +405,17 @@ public actor APIClient {
         }
         return try await requestJSON(
             method: "POST",
-            path: "/api/outbox/\(id)/approve",
+            path: "/api/outbox/\(Self.pathSegment(id))/approve",
             bodyData: encode(Body(allow_session: allowSession))
         )
     }
 
     public func rejectOutbox(id: String) async throws {
-        let _: JSONValue = try await requestJSON(method: "POST", path: "/api/outbox/\(id)/reject")
+        let _: JSONValue = try await requestJSON(method: "POST", path: "/api/outbox/\(Self.pathSegment(id))/reject")
     }
 
     public func rollbackOutbox(id: String) async throws {
-        let _: JSONValue = try await requestJSON(method: "POST", path: "/api/outbox/\(id)/rollback")
+        let _: JSONValue = try await requestJSON(method: "POST", path: "/api/outbox/\(Self.pathSegment(id))/rollback")
     }
 
     // MARK: - Terminal
@@ -510,12 +519,12 @@ public actor APIClient {
     // MARK: - Memory / Skills / Crons / Ledger
 
     public func getMemory(slot: String) async throws -> MemoryResponse {
-        try await requestJSON(path: "/api/memory/\(slot)")
+        try await requestJSON(path: "/api/memory/\(Self.pathSegment(slot))")
     }
 
     public func putMemory(slot: String, content: String) async throws {
         struct Body: Encodable { let content: String }
-        let _: JSONValue = try await requestJSON(method: "PUT", path: "/api/memory/\(slot)", bodyData: encode(Body(content: content)))
+        let _: JSONValue = try await requestJSON(method: "PUT", path: "/api/memory/\(Self.pathSegment(slot))", bodyData: encode(Body(content: content)))
     }
 
     public func listSkills() async throws -> [String] {
@@ -524,16 +533,16 @@ public actor APIClient {
     }
 
     public func getSkill(name: String) async throws -> SkillDetailResponse {
-        try await requestJSON(path: "/api/skills/\(name)")
+        try await requestJSON(path: "/api/skills/\(Self.pathSegment(name))")
     }
 
     public func putSkill(name: String, content: String) async throws {
         struct Body: Encodable { let content: String }
-        let _: JSONValue = try await requestJSON(method: "PUT", path: "/api/skills/\(name)", bodyData: encode(Body(content: content)))
+        let _: JSONValue = try await requestJSON(method: "PUT", path: "/api/skills/\(Self.pathSegment(name))", bodyData: encode(Body(content: content)))
     }
 
     public func deleteSkill(name: String) async throws {
-        let _: JSONValue = try await requestJSON(method: "DELETE", path: "/api/skills/\(name)")
+        let _: JSONValue = try await requestJSON(method: "DELETE", path: "/api/skills/\(Self.pathSegment(name))")
     }
 
     public func listCrons() async throws -> [CronJobDTO] {
@@ -563,7 +572,7 @@ public actor APIClient {
     }
 
     public func deleteCron(id: String) async throws {
-        let _: JSONValue = try await requestJSON(method: "DELETE", path: "/api/crons/\(id)")
+        let _: JSONValue = try await requestJSON(method: "DELETE", path: "/api/crons/\(Self.pathSegment(id))")
     }
 
     public func getLedger(limit: Int = 120) async throws -> LedgerListResponse {

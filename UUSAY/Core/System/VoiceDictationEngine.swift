@@ -40,9 +40,11 @@ private final class VoiceSessionBridge: @unchecked Sendable {
         let engine = AVAudioEngine()
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = false
-        }
+        // 端侧识别可用时优先本地离线识别（更稳、更私密、少一圈网络延迟），否则才走在线识别。
+        // 旧逻辑在 supportsOnDeviceRecognition 为 true 时反而把 requiresOnDeviceRecognition 写成 false，
+        // 让这段判断成了死代码。
+        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        request.addsPunctuation = true
 
         let inputNode = engine.inputNode
         let rawFormat = inputNode.outputFormat(forBus: 0)

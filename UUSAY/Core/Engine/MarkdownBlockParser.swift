@@ -169,7 +169,8 @@ public enum MarkdownBlockParser {
 
     public static func extractMentionedPaths(from text: String) -> [String] {
         guard !text.isEmpty else { return [] }
-        let pattern = #"(?:^|[\s`('\"（【])(/(?:etc|opt|root|var|usr|home|tmp|srv|proc)/[A-Za-z0-9._/\-]{2,120})"#
+        // 路径前允许是空白/括号/引号，或紧贴中文（如「已写入/etc/nginx.conf」），否则中文正文里的路径全被漏检。
+        let pattern = #"(?:^|[\s`('\"（【]|[\u4e00-\u9fff])(/(?:etc|opt|root|var|usr|home|tmp|srv|proc)/[A-Za-z0-9._/\-]{2,120})"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
         var seen = Set<String>()

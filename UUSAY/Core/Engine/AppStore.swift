@@ -104,7 +104,8 @@ public final class AppStore {
         self.activeNode = picked
         if let picked, let token = KeychainStore.loadToken(forNodeId: picked.id) {
             self.api = APIClient(baseURL: picked.baseURL, token: token)
-            self.isLocked = prefs.faceIDLockEnabled
+            // 只有设备确实具备密码/生物识别能力时才上锁，避免无密码设备被永久锁死在封面。
+            self.isLocked = prefs.faceIDLockEnabled && BiometricAuth.canUseBiometrics()
             loadSWRCache(nodeId: picked.id)
         } else {
             self.showConnectSheet = true
@@ -276,6 +277,8 @@ public final class AppStore {
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                 isLocked = false
             }
+        } else {
+            showToast("身份验证未通过，请重试", isError: true)
         }
     }
 

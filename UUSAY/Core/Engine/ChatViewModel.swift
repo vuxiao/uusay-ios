@@ -118,6 +118,8 @@ public final class ChatViewModel {
     private var timerTask: Task<Void, Never>?
     private var lastReparseTime: ContinuousClock.Instant = .now
     private var turnStartedAt: Date?
+    /// 标识当前进行中的回合，用于丢弃上一轮迟到收尾对全局状态的覆盖。
+    private var activeTurnId: UUID?
 
     public init() {}
 
@@ -284,22 +286,7 @@ public final class ChatViewModel {
         }
 
         // Resolve exact server raw message index (fallback to counting user messages if sent locally)
-        var targetRawIdx = editingRawIndex ?? messages[displayIdx].rawMessageIndex
-        if targetRawIdx == nil {
-            let userOrdinal = messages[...displayIdx].filter { $0.role == "user" }.count - 1
-            if let detail = try? await api.getSession(id: sid) {
-                var seenUsers = 0
-                for (rIdx, m) in detail.messages.enumerated() where m.role == "user" {
-                    if seenUsers == userOrdinal {
-                        targetRawIdx = rIdx
-                        break
-                    }
-                    seenUsers += 1
-                }
-            }
-        }
-
-        guard let rewindCount = targetRawIdx else {
+        guard let rewindCount = await resolveRawUserIndex(displayUserIdx: displayIdx, api: api, sid: sid) else {
             store.showToast("无法定位该条消息记录", isError: true)
             cancelEditing()
             return
@@ -316,6 +303,44 @@ public final class ChatViewModel {
             await send(store: store)
         } catch {
             store.showToast("修改失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    /// 把本地展示用的用户消息下标换算成服务端 `messages` 原始数组下标。
+    /// 优先用 `rawMessageIndex`；草稿态本地追加的消息还没同步过下标时，回退到按「第几条用户消息」顺序对齐。
+    private func resolveRawUserIndex(displayUserIdx: Int, api: APIClient, sid: String) async -> Int? {
+        if let raw = messages[displayUserIdx].rawMessageIndex { return raw }
+        let userOrdinal = messages[...displayUserIdx].filter { $0.role == "user" }.count - 1
+        guard userOrdinal >= 0, let detail = try? await api.getSession(id: sid) else { return nil }
+        var seenUsers = 0
+        for (rIdx, m) in detail.messages.enumerated() where m.role == "user" {
+            if seenUsers == userOrdinal { return rIdx }
+            seenUsers += 1
+        }
+        return nil
+    }
+
+    /// 重试某一轮：把会话回退到该助手回复之前的用户消息处，再用原文重新生成。
+    /// 旧实现无论点哪条都只重发最后一条用户消息，且不会回退服务端记录，会重复叠加消息。
+    public func retryTurn(messageId: String, store: AppStore) async {
+        guard let api = store.api, let sid = sessionId else { return }
+        guard let anchorIdx = messages.firstIndex(where: { $0.id == messageId }),
+              let userIdx = messages[...anchorIdx].lastIndex(where: { $0.role == "user" }) else { return }
+        let original = messages[userIdx].content
+        guard !original.isEmpty else { return }
+
+        stopStreaming(api: api)
+        guard let rewindCount = await resolveRawUserIndex(displayUserIdx: userIdx, api: api, sid: sid) else {
+            store.showToast("无法定位该条消息记录", isError: true)
+            return
+        }
+        do {
+            _ = try await api.rewindSession(id: sid, messageCount: max(0, rewindCount))
+            messages.removeSubrange(userIdx...)
+            inputText = original
+            await send(store: store)
+        } catch {
+            store.showToast("重试失败：\(error.localizedDescription)", isError: true)
         }
     }
 
@@ -410,6 +435,8 @@ public final class ChatViewModel {
             statusHint: "正在思考..."
         ))
 
+        let turnId = UUID()
+        activeTurnId = turnId
         isStreaming = true
         isThinkingPhase = true
         currentPhaseLabel = "正在思考..."
@@ -431,7 +458,7 @@ public final class ChatViewModel {
                 attachedFiles: uploadedPaths
             )
         } catch {
-            finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: error.localizedDescription)
+            finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: error.localizedDescription, turnId: turnId)
             return
         }
 
@@ -563,13 +590,22 @@ public final class ChatViewModel {
                     }
                 }
                 guard let self else { return }
+                if Task.isCancelled {
+                    // 用户主动停止：收尾时不算「回复完成」，不触发完成震动，也不写错误提示。
+                    self.finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId, userStopped: true)
+                    return
+                }
                 if !shouldStream && !bufferedDelta.isEmpty,
                    let idx = self.messages.firstIndex(where: { $0.id == assistantId }) {
                     self.messages[idx].content += bufferedDelta
                 }
-                self.finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil)
+                self.finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId)
             } catch {
-                self?.finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: error.localizedDescription)
+                if Task.isCancelled {
+                    self?.finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId, userStopped: true)
+                } else {
+                    self?.finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: error.localizedDescription, turnId: turnId)
+                }
             }
         }
     }
@@ -610,22 +646,32 @@ public final class ChatViewModel {
         }
     }
 
-    private func finishStream(assistantId: String, sessionId: String, store: AppStore, errorText: String?) {
-        timerTask?.cancel()
-        timerTask = nil
-        streamTask = nil
-        isStreaming = false
-        isThinkingPhase = false
-        currentPhaseLabel = ""
-        store.runningSessionIDs.remove(sessionId)
+    private func finishStream(assistantId: String, sessionId: String, store: AppStore, errorText: String?, turnId: UUID, userStopped: Bool = false) {
+        // 只有本轮仍是「当前回合」时才允许清空全局流状态：
+        // 防止用户「停止后立刻发下一条」时，上一轮迟到的收尾把新回合的 streamTask / isStreaming 一起清掉。
+        let isCurrentTurn = (activeTurnId == turnId)
+        if isCurrentTurn {
+            activeTurnId = nil
+            timerTask?.cancel()
+            timerTask = nil
+            streamTask = nil
+            isStreaming = false
+            isThinkingPhase = false
+            currentPhaseLabel = ""
+            store.runningSessionIDs.remove(sessionId)
+        } else if self.sessionId != sessionId {
+            // 上一轮迟到的收尾：只要当前已不在同一会话，仍要摘掉旧会话的「运行中」标记，
+            // 但绝不碰新回合的 streamTask / timerTask / isStreaming。
+            store.runningSessionIDs.remove(sessionId)
+        }
 
         if let idx = messages.firstIndex(where: { $0.id == assistantId }) {
             messages[idx].isStreaming = false
-            if let errorText, !errorText.isEmpty {
+            if let errorText, !errorText.isEmpty, !userStopped {
                 messages[idx].content += (messages[idx].content.isEmpty ? "" : "\n\n") + "连接中断：\(errorText)"
             }
             messages[idx].reparse()
-            if foldFinishedTurns {
+            if foldFinishedTurns && !userStopped {
                 withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
                     messages[idx].isWorkExpanded = false
                 }
@@ -634,14 +680,17 @@ public final class ChatViewModel {
                 sessionFiles.append(p)
             }
         }
-        HapticsEngine.replyDone(store.prefs)
+        if !userStopped {
+            HapticsEngine.replyDone(store.prefs)
+        }
         Task {
             await store.refreshSessionsOnly()
             await store.refreshOutboxOnly()
             // Sync exact rawMessageIndex after turn completes so future edits hit exact server offset
-            if let api = store.api, let detail = try? await api.getSession(id: sessionId) {
+            if let api = store.api, self.activeTurnId == nil, self.sessionId == sessionId,
+               let detail = try? await api.getSession(id: sessionId) {
                 await MainActor.run {
-                    guard self.sessionId == sessionId else { return }
+                    guard self.sessionId == sessionId, self.activeTurnId == nil else { return }
                     let serverUserIndices = detail.messages.enumerated().compactMap { $0.element.role == "user" ? $0.offset : nil }
                     var userSeen = 0
                     for mIdx in self.messages.indices where self.messages[mIdx].role == "user" {
@@ -689,15 +738,7 @@ public final class ChatViewModel {
     private func updateOutboxStatus(id: String, newStatus: String) {
         for mIdx in messages.indices {
             if let oIdx = messages[mIdx].outboxItems.firstIndex(where: { $0.id == id }) {
-                let old = messages[mIdx].outboxItems[oIdx]
-                if let data = try? JSONEncoder().encode(old),
-                   var dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    dict["status"] = newStatus
-                    if let updatedData = try? JSONSerialization.data(withJSONObject: dict),
-                       let updated = try? JSONDecoder().decode(OutboxItemDTO.self, from: updatedData) {
-                        messages[mIdx].outboxItems[oIdx] = updated
-                    }
-                }
+                messages[mIdx].outboxItems[oIdx].status = newStatus
             }
         }
     }

@@ -161,7 +161,8 @@ public final class PreferencesStore {
         chatStyle = ChatDisplayStyle(rawValue: d.string(forKey: "pref.chatStyle") ?? "") ?? .standard
         codeWrapLines = d.object(forKey: "pref.codeWrapLines") as? Bool ?? false
         let storedScale = d.double(forKey: "pref.textScale")
-        textScale = storedScale > 0.7 ? storedScale : 1.0
+        // 与滑杆范围 0.85...1.30 对齐，防止旧版本/异常值把字号撑爆或缩没。
+        textScale = storedScale > 0 ? min(1.30, max(0.85, storedScale)) : 1.0
         dismissKeyboardOnSend = d.object(forKey: "pref.dismissKeyboardOnSend") as? Bool ?? false
         streamReplies = d.object(forKey: "pref.streamReplies") as? Bool ?? true
         defaultShowToolCalls = d.object(forKey: "pref.showToolCalls") as? Bool ?? true

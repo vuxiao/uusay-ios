@@ -6,6 +6,7 @@ public struct CommandSidebarView: View {
 
     @State private var renameTarget: SessionSummary?
     @State private var renameText = ""
+    @State private var deleteTarget: SessionSummary?
 
     public init() {}
 
@@ -262,6 +263,24 @@ public struct CommandSidebarView: View {
                 }
             }
         }
+        .confirmationDialog(
+            "删除「\(deleteTarget.map { store.prefs.displayTitle(for: $0) } ?? "")」？",
+            isPresented: Binding(
+                get: { deleteTarget != nil },
+                set: { if !$0 { deleteTarget = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) {
+                if let target = deleteTarget {
+                    Task { await store.deleteSession(target) }
+                }
+                deleteTarget = nil
+            }
+            Button("取消", role: .cancel) { deleteTarget = nil }
+        } message: {
+            Text("删除后服务端记录不可恢复。")
+        }
         .alert("重命名对话", isPresented: Binding(
             get: { renameTarget != nil },
             set: { if !$0 { renameTarget = nil } }
@@ -388,7 +407,7 @@ public struct CommandSidebarView: View {
             }
             Divider()
             Button(role: .destructive) {
-                Task { await store.deleteSession(s) }
+                deleteTarget = s
             } label: {
                 Label("删除", systemImage: "trash")
             }

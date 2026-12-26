@@ -22,7 +22,7 @@ public struct ConnectServerView: View {
                     UUSAYPrismMark(size: 64, accent: store.prefs.accentTheme.color)
                     Text("连接你的主机")
                         .font(.title3.weight(.semibold))
-                    Text("地址和口令仅加密保存在这台 iPhone 的钥匙串里，不会上传到任何第三方。")
+                    Text("服务器地址只保存在本机；口令仅加密存入这台设备的钥匙串，不会上传到任何第三方。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)

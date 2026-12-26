@@ -24,7 +24,7 @@ public struct AgentProfileView: View {
                 Text(store.activeNode?.name ?? "未连接")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Text("v2.0.0 Native")
+                Text(versionLabel)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .onTapGesture {
@@ -136,6 +136,11 @@ public struct AgentProfileView: View {
         } message: {
             Text(store.rootTakeoverActive ? "关闭后将恢复常规安全边界。" : "开启后允许在 30 分钟内绕过常规审批直接控制整机（核心安全红线仍然生效）。")
         }
+    }
+
+    private var versionLabel: String {
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.0"
+        return "v\(v) Native"
     }
 
     private func domainRow(_ title: String, keyPath: WritableKeyPath<DomainAutonomyConfig, DomainPolicy>) -> some View {
@@ -250,9 +255,13 @@ public struct MemoryEditorView: View {
 
     private func load() async {
         guard let api = store.api else { return }
+        let slot = selectedSlot
         loading = true
-        defer { loading = false }
-        content = (try? await api.getMemory(slot: selectedSlot).content) ?? ""
+        let fetched = (try? await api.getMemory(slot: slot).content) ?? ""
+        // 快速切换槽位时，较早发出的响应可能后到：只接受仍属于当前槽位的结果。
+        guard slot == selectedSlot else { return }
+        content = fetched
+        loading = false
     }
 
     private func save() async {
@@ -323,8 +332,10 @@ public struct SkillsListView: View {
                 .autocorrectionDisabled()
             Button("取消", role: .cancel) {}
             Button("创建") {
-                editingSkill = newName.trimmingCharacters(in: .whitespaces)
-                editingContent = "# \(newName)\n\n"
+                let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { return }
+                editingSkill = clean
+                editingContent = "# \(clean)\n\n"
             }
         }
         .sheet(isPresented: Binding(
@@ -342,14 +353,7 @@ public struct SkillsListView: View {
                     ProgressiveEdgeBlur(edge: .top, height: 108).ignoresSafeArea(edges: .top)
                     UUSAYUnifiedHeaderBar(title: editingSkill ?? "技能", leadingMode: .close) {
                         Button {
-                            Task {
-                                if let name = editingSkill, !name.isEmpty {
-                                    try? await store.api?.putSkill(name: name, content: editingContent)
-                                    skills = (try? await store.api?.listSkills()) ?? skills
-                                    store.showToast("已保存技能")
-                                }
-                                editingSkill = nil
-                            }
+                            Task { await saveEditingSkill() }
                         } label: {
                             Text("保存")
                                 .font(.subheadline.weight(.semibold))
@@ -372,6 +376,25 @@ public struct SkillsListView: View {
     private func openSkill(_ name: String) async {
         editingContent = (try? await store.api?.getSkill(name: name).content) ?? ""
         editingSkill = name
+    }
+
+    private func saveEditingSkill() async {
+        guard let name = editingSkill, !name.isEmpty else {
+            editingSkill = nil
+            return
+        }
+        guard let api = store.api else {
+            store.showToast("尚未连接主机", isError: true)
+            return
+        }
+        do {
+            try await api.putSkill(name: name, content: editingContent)
+            skills = (try? await api.listSkills()) ?? skills
+            store.showToast("已保存技能")
+            editingSkill = nil
+        } catch {
+            store.showToast("保存失败：\(error.localizedDescription)", isError: true)
+        }
     }
 }
 
@@ -433,12 +456,7 @@ public struct CronsListView: View {
             NavigationStack {
                 UUSAYUnifiedPage(title: "添加定时任务", leadingMode: .close) {
                     Button {
-                        Task {
-                            let secs = UInt64(interval) ?? 3600
-                            try? await store.api?.addCron(name: name, intervalSecs: max(60, secs), kind: "zero_token_shell", payload: payload, wakeOnFail: true)
-                            crons = (try? await store.api?.listCrons()) ?? crons
-                            showAdd = false
-                        }
+                        Task { await addCronNow() }
                     } label: {
                         Text("添加")
                             .font(.subheadline.weight(.semibold))
@@ -466,6 +484,30 @@ public struct CronsListView: View {
             }
         }
         .task { crons = (try? await store.api?.listCrons()) ?? [] }
+    }
+
+    private func addCronNow() async {
+        guard let api = store.api else {
+            store.showToast("尚未连接主机", isError: true)
+            return
+        }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPayload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, !cleanPayload.isEmpty else {
+            store.showToast("请填写任务名称和命令内容", isError: true)
+            return
+        }
+        let secs = UInt64(interval) ?? 3600
+        do {
+            try await api.addCron(name: cleanName, intervalSecs: max(60, secs), kind: "zero_token_shell", payload: cleanPayload, wakeOnFail: true)
+            crons = (try? await api.listCrons()) ?? crons
+            name = ""
+            payload = ""
+            interval = "3600"
+            showAdd = false
+        } catch {
+            store.showToast("添加失败：\(error.localizedDescription)", isError: true)
+        }
     }
 }
 

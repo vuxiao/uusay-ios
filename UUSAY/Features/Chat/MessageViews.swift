@@ -8,11 +8,11 @@ public final class MessageSpeechPlayer {
     private let synth = AVSpeechSynthesizer()
 
     public func speak(_ utterance: AVSpeechUtterance) {
+        // 正在朗读时点另一条消息：先停掉旧的再读新内容（旧实现只停不读）。
         if synth.isSpeaking {
             synth.stopSpeaking(at: .immediate)
-        } else {
-            synth.speak(utterance)
         }
+        synth.speak(utterance)
     }
 
     public func stop() {

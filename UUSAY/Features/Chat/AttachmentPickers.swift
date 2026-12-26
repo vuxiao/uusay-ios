@@ -2,6 +2,31 @@ import SwiftUI
 import UIKit
 import VisionKit
 
+// MARK: - Image Downscale / Transcode Helper
+
+public extension UIImage {
+    /// 等比缩放到最长边不超过 `maxDimension` 后转成 JPEG。
+    /// 相册里的原图常见为 HEIC / 12MP+（单张 3~5 MB），直接按 `.jpg` 上传会导致
+    /// 文件名、MIME 与实际字节不符（HEIC 伪装成 JPEG），部分上游模型会直接拒收，也会拖慢上传。
+    func uusayJPEGData(maxDimension: CGFloat = 2048, quality: CGFloat = 0.85) -> Data? {
+        let longest = max(size.width, size.height)
+        guard longest > 0 else { return nil }
+        if longest <= maxDimension {
+            return jpegData(compressionQuality: quality)
+        }
+        let ratio = maxDimension / longest
+        let target = CGSize(width: floor(size.width * ratio), height: floor(size.height * ratio))
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: target, format: format)
+        let resized = renderer.image { _ in
+            draw(in: CGRect(origin: .zero, size: target))
+        }
+        return resized.jpegData(compressionQuality: quality)
+    }
+}
+
 // MARK: - Camera Picker
 
 public struct CameraPickerView: UIViewControllerRepresentable {
@@ -31,7 +56,7 @@ public struct CameraPickerView: UIViewControllerRepresentable {
 
         public func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             if let image = info[.originalImage] as? UIImage,
-               let data = image.jpegData(compressionQuality: 0.86) {
+               let data = image.uusayJPEGData(quality: 0.86) {
                 let name = "photo_\(Int(Date().timeIntervalSince1970)).jpg"
                 parent.onCapture(data, name)
             }

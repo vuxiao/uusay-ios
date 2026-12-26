@@ -264,8 +264,21 @@ public struct CodeEditorView: View {
         }
     }
 
+    /// 用路径的稳定 FNV-1a 哈希做前缀：不同目录下的同名文件（如两个 README.md）
+    /// 导出到临时目录时不会互相覆盖。
+    private var exportFileName: String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in filePath.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return String(format: "%016llx", hash) + "-" + fileName
+    }
+
     private func writeTempExport(data: Data) {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("uusay-export", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tmp = dir.appendingPathComponent(exportFileName)
         if (try? data.write(to: tmp, options: .atomic)) != nil {
             exportURL = tmp
         }
