@@ -149,7 +149,11 @@ public struct ChatScreen: View {
                     }
                 }
                 .onChange(of: chat.sessionId) { _, _ in
-                    if isPlusExpanded { isPlusExpanded = false }
+                    if isPlusExpanded {
+                        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                            isPlusExpanded = false
+                        }
+                    }
                 }
                 .onChange(of: chat.messages.first?.id) { _, _ in
                     // 载入历史会话 / 新建对话后消息列表整体替换（首条 id 变化），回到最新底部。
@@ -379,7 +383,11 @@ public struct ChatScreen: View {
                 HStack(spacing: 2) {
                     Button {
                         isInputFocused = false
-                        if isPlusExpanded { isPlusExpanded = false }
+                        if isPlusExpanded {
+                            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                                isPlusExpanded = false
+                            }
+                        }
                         store.startNewChat()
                     } label: {
                         Image(systemName: "square.and.pencil")

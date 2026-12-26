@@ -185,9 +185,10 @@ public struct MessageRowView: View {
                                 }
                                 .foregroundStyle(.primary)
                                 .padding(.horizontal, 11)
-                                .padding(.vertical, 7)
+                                .frame(minHeight: 36)
                                 .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
                                 .overlay(Capsule().strokeBorder(UUSAYTheme.hairline(scheme), lineWidth: 0.75))
+                                .contentShape(Capsule())
                             }
                             .buttonStyle(.plain)
                         }
@@ -223,7 +224,7 @@ public struct MessageRowView: View {
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 4)
+                .frame(minHeight: 36)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

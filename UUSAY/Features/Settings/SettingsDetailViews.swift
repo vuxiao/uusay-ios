@@ -360,6 +360,7 @@ public struct StorageSettingsView: View {
                 Button {
                     store.clearLocalCache()
                     cacheSize = store.localCacheSizeBytes()
+                    store.showToast("已清除本地缓存")
                 } label: {
                     Text("清除缓存")
                         .font(.body.weight(.medium))

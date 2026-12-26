@@ -83,6 +83,9 @@ public struct ComposerIslandView: View {
             .animation(Self.contentSpring, value: chat.attachments.count)
             .animation(Self.contentSpring, value: chat.isEditing)
             .animation(.easeInOut(duration: 0.16), value: store.voice.isRecording)
+            // 兜底：无论从哪里把 isPlusExpanded 置回 false（新建对话、切会话、侧栏等），
+            // 高度揭示与加号旋转都走同一套展开/收起弹簧，不会出现「啪」地瞬收。
+            .animation(Self.revealSpring, value: isPlusExpanded)
             .clipShape(shellShape)
             .uusayGlassRect(cornerRadius: Self.shellRadius, interactive: false)
             .glassEffectID("composer-shell", in: glassNS)
