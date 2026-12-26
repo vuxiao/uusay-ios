@@ -1022,9 +1022,11 @@ public struct ComposerIslandView: View {
 
 }
 
-/// UIKit pan recognizer is attached to the always-mounted normal mic slot. It fires
-/// immediately on touch-down, keeps reporting movement/ended after the voice row
-/// replaces the normal row, and never loses the release event to a SwiftUI state swap.
+/// UIKit long-press recognizer with zero minimum duration is attached to the
+/// always-mounted normal mic slot. Unlike a pan recognizer (which waits for
+/// movement), this fires `.began` immediately on touch-down, keeps reporting
+/// movement/ended after the voice row replaces the visible row, and never loses
+/// the release event to a SwiftUI view swap.
 private struct MicHoldGestureView: UIViewRepresentable {
     let onBegan: () -> Void
     let onMoved: (CGFloat) -> Void
@@ -1033,15 +1035,18 @@ private struct MicHoldGestureView: UIViewRepresentable {
 
     final class Coordinator: NSObject {
         var parent: MicHoldGestureView
+        var startY: CGFloat = 0
+
         init(_ parent: MicHoldGestureView) { self.parent = parent }
 
-        @objc func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        @objc func handlePress(_ recognizer: UILongPressGestureRecognizer) {
+            let location = recognizer.location(in: recognizer.view)
             switch recognizer.state {
             case .began:
+                startY = location.y
                 parent.onBegan()
             case .changed:
-                let translation = recognizer.translation(in: recognizer.view)
-                parent.onMoved(translation.y)
+                parent.onMoved(location.y - startY)
             case .ended:
                 parent.onEnded()
             case .cancelled, .failed:
@@ -1058,12 +1063,13 @@ private struct MicHoldGestureView: UIViewRepresentable {
         let view = UIView()
         view.backgroundColor = .clear
         view.isOpaque = false
-        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
-        pan.minimumNumberOfTouches = 1
-        pan.maximumNumberOfTouches = 1
-        pan.cancelsTouchesInView = false
-        pan.delaysTouchesBegan = false
-        view.addGestureRecognizer(pan)
+        let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePress(_:)))
+        press.minimumPressDuration = 0
+        press.allowableMovement = .greatestFiniteMagnitude
+        press.cancelsTouchesInView = false
+        press.delaysTouchesBegan = false
+        press.delaysTouchesEnded = false
+        view.addGestureRecognizer(press)
         return view
     }
 
