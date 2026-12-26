@@ -906,44 +906,59 @@ public final class ChatViewModel {
         Task { [weak state] in
             guard let state, let api = store.api else { return }
 
-            // If the assistant bubble is still empty, give the server a beat to
-            // commit the final assistant message before reconciling.
-            if state.activeTurnId == nil, state.sessionId == sessionId,
-               let idx = state.messages.firstIndex(where: { $0.id == assistantId }),
-               state.messages[idx].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                try? await Task.sleep(for: .milliseconds(160))
+            // How many completed assistant replies existed before this turn.
+            // The server response is only accepted if it contains a NEWER assistant
+            // message than this baseline; otherwise (server lag, or a failed new
+            // reply) the previous turn's reply must never be copied into this bubble.
+            let priorAssistantCount = state.messages.reduce(0) { partial, msg in
+                partial + ((msg.role == "assistant" && msg.id != assistantId
+                            && !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ? 1 : 0)
+            }
+
+            func newServerReply(in detail: SessionDetail) -> String? {
+                let assistants = detail.messages.filter {
+                    $0.role == "assistant" && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+                guard assistants.count > priorAssistantCount else { return nil }
+                return assistants.last?.content
+            }
+
+            func localBubbleIsEmpty() -> Bool {
+                guard state.sessionId == sessionId,
+                      state.messages.last?.id == assistantId,
+                      let idx = state.messages.firstIndex(where: { $0.id == assistantId }) else { return false }
+                return state.messages[idx].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
 
             var detail: SessionDetail?
             if state.activeTurnId == nil, state.sessionId == sessionId {
                 detail = try? await api.getSession(id: sessionId)
             }
-            // Eventual consistency fallback: if the server still has no final
-            // assistant text yet, retry once after a short delay.
-            if let d = detail,
-               state.messages.last?.id == assistantId,
-               let idx = state.messages.firstIndex(where: { $0.id == assistantId }),
-               state.messages[idx].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               d.messages.last(where: { $0.role == "assistant" && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) == nil {
-                try? await Task.sleep(for: .milliseconds(360))
-                detail = try? await api.getSession(id: sessionId)
+            var serverReply = detail.flatMap { newServerReply(in: $0) }
+
+            // Give the server a beat to commit the final assistant message if the
+            // live stream delivered nothing and the first fetch came back empty.
+            if serverReply == nil, state.activeTurnId == nil, state.sessionId == sessionId {
+                let bubbleEmpty = localBubbleIsEmpty()
+                if bubbleEmpty || detail == nil {
+                    try? await Task.sleep(for: .milliseconds(bubbleEmpty ? 360 : 160))
+                    if state.activeTurnId == nil, state.sessionId == sessionId {
+                        detail = try? await api.getSession(id: sessionId)
+                        serverReply = detail.flatMap { newServerReply(in: $0) }
+                    }
+                }
             }
 
             if let detail, state.activeTurnId == nil, state.sessionId == sessionId {
-                // The server reply is authoritative. Whatever happened to the
-                // live SSE frames (gateway buffering, dropped frames, unexpected
-                // event naming), the assistant bubble is completed in place here
-                // instead of staying blank until the user reopens the session.
                 if state.messages.last?.id == assistantId,
                    let idx = state.messages.firstIndex(where: { $0.id == assistantId }) {
-                    if let serverReply = detail.messages.last(where: {
-                        $0.role == "assistant" && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    })?.content {
-                        if state.messages[idx].content != serverReply {
+                    let localEmpty = state.messages[idx].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    if let serverReply {
+                        if serverReply != state.messages[idx].content {
                             state.messages[idx].content = serverReply
                             state.messages[idx].reparse()
                         }
-                    } else if state.messages[idx].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    } else if localEmpty {
                         state.messages[idx].content = "未收到回复内容，请重试。"
                         state.messages[idx].reparse()
                     }
@@ -957,6 +972,11 @@ public final class ChatViewModel {
                     userSeen += 1
                 }
                 SessionDiskCache.save(id: sessionId, detail: detail, grants: state.grants)
+            } else if state.activeTurnId == nil, state.sessionId == sessionId, localBubbleIsEmpty(),
+                      let idx = state.messages.firstIndex(where: { $0.id == assistantId }) {
+                // Network fetch failed entirely — still never leave a dead blank bubble.
+                state.messages[idx].content = "未收到回复内容，请重试。"
+                state.messages[idx].reparse()
             }
             await store.refreshSessionsOnly()
             await store.refreshOutboxOnly()
