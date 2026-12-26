@@ -56,7 +56,7 @@ public struct ComposerIslandView: View {
     }
 
     private var permColor: Color {
-        UUSAYTheme.permissionColor(store.autonomyMode, rootTakeoverActive: store.rootTakeoverActive)
+        UUSAYTheme.permissionColor(store.autonomyMode, rootTakeover: store.rootTakeoverActive)
     }
 
     private var canSend: Bool {
