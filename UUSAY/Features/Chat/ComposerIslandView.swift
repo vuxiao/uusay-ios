@@ -298,6 +298,8 @@ public struct ComposerIslandView: View {
                     .padding(.trailing, UUSAYSize.control + UUSAYSpacing.xxs)
                     .frame(maxWidth: .infinity, minHeight: currentSingleLineHeight, alignment: .center)
                     .allowsHitTesting(false)
+                    .accessibilityElement()
+                    .accessibilityLabel("正在聆听")
                     .accessibilityIdentifier("composer.voice")
                     .transition(.opacity)
                 } else {
@@ -1088,7 +1090,6 @@ private struct VoiceWaveformView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .accessibilityHidden(true)
     }
 }
 
