@@ -70,9 +70,9 @@ struct CameraHalfSheetView: View {
                 .clipShape(
                     UnevenRoundedRectangle(
                         topLeadingRadius: UUSAYRadius.xxl,
-                        topTrailingRadius: UUSAYRadius.xxl,
                         bottomLeadingRadius: 0,
                         bottomTrailingRadius: 0,
+                        topTrailingRadius: UUSAYRadius.xxl,
                         style: .continuous
                     )
                 )
