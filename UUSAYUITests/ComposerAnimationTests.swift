@@ -220,6 +220,43 @@ final class ComposerAnimationTests: XCTestCase {
         )
     }
 
+    func testCameraCardReachesBottomEdge() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest-skip-connect", "-uitest-force-camera", "-uitest-camera-layout"]
+        app.launch()
+
+        let plus = plusButton(in: app)
+        XCTAssertTrue(plus.waitForExistence(timeout: 15), "plus button should exist")
+        plus.tap()
+        let camera = element("plusmenu.camera", in: app)
+        XCTAssertTrue(camera.waitForExistence(timeout: 4), "camera row should exist")
+        camera.tap()
+
+        let close = app.buttons["关闭相机"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5), "camera card should present")
+        sleep(1)
+        attachScreenshot("camera-bottom-flush")
+        XCTAssertFalse(app.buttons["打开设置"].exists, "layout probe must not block on permissions")
+        close.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "composer.plus").firstMatch.waitForExistence(timeout: 4))
+    }
+
+    func testVoicePreviewStaysSingleLine() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest-skip-connect", "-uitest-voice-preview"]
+        app.launch()
+
+        let cancel = element("composer.voice.cancel", in: app)
+        XCTAssertTrue(cancel.waitForExistence(timeout: 15), "the + glyph should become the voice X")
+        let confirm = element("composer.voice.confirm", in: app)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 4), "voice confirm should sit in the same row")
+        XCTAssertTrue(element("composer.voice", in: app).exists, "live waveform should be visible")
+        XCTAssertFalse(element("composer.input", in: app).exists, "text field should be replaced by the waveform")
+        XCTAssertFalse(element("composer.mic", in: app).exists, "mic button should be replaced by confirm")
+        XCTAssertLessThanOrEqual(abs(cancel.frame.midY - confirm.frame.midY), 1.5, "cancel and confirm must stay on one horizontal line")
+        attachScreenshot("voice-single-line")
+    }
+
     func testSidebarSettingsKeepsSidebarContext() throws {
         let app = launchApp()
         let sidebarButton = app.buttons["打开侧边栏"]

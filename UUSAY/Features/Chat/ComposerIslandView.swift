@@ -31,6 +31,7 @@ public struct ComposerIslandView: View {
 
     @State private var voiceFlowActive = false
     @State private var isFinalizingVoice = false
+    @State private var uiTestVoicePreview = false
     @State private var restoreFocusAfterVoice = false
 
     @State private var textViewHeight: CGFloat = 20
@@ -89,7 +90,23 @@ public struct ComposerIslandView: View {
     }
 
     private var isVoiceSessionActive: Bool {
-        voiceFlowActive || isFinalizingVoice || store.voice.isRecording
+        voiceFlowActive || isFinalizingVoice || store.voice.isRecording || uiTestVoicePreview
+    }
+
+    private var uiTestForceCamera: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-uitest-force-camera")
+        #else
+        false
+        #endif
+    }
+
+    private var uiTestCameraLayoutOnly: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-uitest-camera-layout")
+        #else
+        false
+        #endif
     }
 
     private var trailingReserve: CGFloat {
@@ -140,11 +157,23 @@ public struct ComposerIslandView: View {
                 voiceFlowActive = false
                 insertDictatedText(autoText)
             }
+            .onAppear {
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("-uitest-voice-preview") {
+                    uiTestVoicePreview = true
+                    store.voice.audioLevels = [
+                        0.12, 0.22, 0.36, 0.58, 0.78, 0.54, 0.30, 0.46,
+                        0.82, 0.96, 0.62, 0.34, 0.52, 0.74, 0.44, 0.24,
+                        0.56, 0.86, 0.68, 0.40, 0.28, 0.48, 0.26, 0.14
+                    ]
+                }
+                #endif
+            }
             // Camera is a custom bottom card inside a transparent full-screen
             // cover. A native .sheet on iOS 26 floats 8pt off the bottom and
             // sides, which left a visible light margin under the black camera.
             .fullScreenCover(isPresented: $showCamera, onDismiss: finishPickerPresentation) {
-                CameraHalfSheetView { data, name in
+                CameraHalfSheetView(layoutOnly: uiTestCameraLayoutOnly) { data, name in
                     store.chat.attachments.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
                 }
                 .presentationBackground(.clear)
@@ -181,7 +210,7 @@ public struct ComposerIslandView: View {
             showPhotosSheet = true
         case .camera:
             beginPickerPresentation()
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            if uiTestForceCamera || UIImagePickerController.isSourceTypeAvailable(.camera) {
                 showCamera = true
             } else {
                 finishPickerPresentation()
@@ -1009,7 +1038,7 @@ private struct VoiceWaveformView: View {
                     let level = min(1.0, max(0.06, raw))
                     // Slow breathing base keeps the ribbon visibly alive while
                     // listening; the real level pushes amplitude upward.
-                    let breath = 0.09 + 0.035 * sin(time * 1.8 + Double(u) * 2.4)
+                    let breath = 0.16 + 0.055 * sin(time * 1.8 + Double(u) * 2.4)
                     let ripple = 0.76 + 0.24 * sin(Double(u) * 11.0 - time * 5.4 + phase)
                     let half = (level * 0.86 + breath) * Double(size.height) * 0.5 * ripple * Double(energyScale)
                     return max(1.6, min(size.height * 0.46, CGFloat(half)))

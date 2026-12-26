@@ -10,10 +10,16 @@ import UniformTypeIdentifiers
 /// expand to full height. Unlike UIImagePickerController it has no system chrome
 /// of its own, so the sheet detent and zoom transition stay in control.
 struct CameraHalfSheetView: View {
+    let layoutOnly: Bool
     let onCapture: (Data, String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var controller = CameraHalfController()
+
+    init(layoutOnly: Bool = false, onCapture: @escaping (Data, String) -> Void) {
+        self.layoutOnly = layoutOnly
+        self.onCapture = onCapture
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -118,12 +124,15 @@ struct CameraHalfSheetView: View {
                         .accessibilityLabel("拍照")
                     }
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("camera.card")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
         .ignoresSafeArea()
         .presentationBackground(.clear)
         .task {
+            guard !layoutOnly else { return }
             await controller.start()
         }
         .onDisappear {
