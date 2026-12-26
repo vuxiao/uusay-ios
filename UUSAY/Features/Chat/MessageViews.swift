@@ -150,9 +150,25 @@ public struct MessageRowView: View {
             }
 
             if !message.content.isEmpty {
-                let rendered = VStack(alignment: .leading, spacing: 10) {
-                    ForEach(message.blocks) { block in
-                        MarkdownBlockView(block: block, onQuote: onQuoteText)
+                let rendered = Group {
+                    if message.isStreaming {
+                        // While tokens stream, render one lightweight Text view.
+                        // Re-parsing Markdown blocks + measuring a UITextView for
+                        // every block on every frame is what caused the text to
+                        // stutter out in chunks. Full Markdown is parsed once when
+                        // the stream finishes (finishStream -> reparse()).
+                        Text(message.content)
+                            .font(.system(size: 16 * store.prefs.textScale))
+                            .foregroundStyle(.primary)
+                            .lineSpacing(4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    } else {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(message.blocks) { block in
+                                MarkdownBlockView(block: block, onQuote: onQuoteText)
+                            }
+                        }
                     }
                 }
 
@@ -714,5 +730,16 @@ private struct MarkdownTableView: View {
         // A table is a layout block, not a second scroll container in the message
         // viewport; clip its bounds so no scroll chrome can leak outside it.
         .clipped()
+    }
+}
+
+
+extension MessageRowView: Equatable {
+    /// Rows only depend on the message value for parent-driven diffs; closures
+    /// perform the same action for the same message id. Environment prefs
+    /// (theme, text scale, chat style) are observed inside the row and still
+    /// invalidate it independently.
+    public static func == (lhs: MessageRowView, rhs: MessageRowView) -> Bool {
+        lhs.message == rhs.message
     }
 }

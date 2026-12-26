@@ -836,22 +836,32 @@ public final class ChatViewModel {
         }
     }
 
+    /// Reveals streamed text at display refresh cadence instead of dumping the
+    /// whole pending SSE buffer at once. A small adaptive slice keeps small
+    /// trickles advancing every frame and drains larger bursts smoothly, while
+    /// skipping Markdown re-parsing until the reply finishes.
     private func startFlushLoop(for state: ConversationState, assistantId: String) {
         state.flushTask?.cancel()
         state.flushTask = Task { [weak state] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(33))
+                try? await Task.sleep(for: .milliseconds(16))
                 guard let state, state.isStreaming else { break }
                 guard state.streamMessageId == assistantId, !state.streamBuffer.isEmpty else { continue }
                 guard let idx = state.messages.firstIndex(where: { $0.id == assistantId }) else { continue }
-                let chunk = state.streamBuffer
-                state.streamBuffer = ""
+
+                let pending = state.streamBuffer
+                let budget = max(1, min(48, pending.count / 8))
+                let cut = pending.index(pending.startIndex, offsetBy: budget)
+                let chunk = String(pending[..<cut])
+                state.streamBuffer = String(pending[cut...])
                 state.messages[idx].content += chunk
-                state.messages[idx].reparse()
             }
         }
     }
 
+    /// Drains everything still buffered without rebuilding Markdown blocks.
+    /// Callers reparse the message once the turn has actually finished (or
+    /// right after appending an error line).
     private func flushStreamBuffer(state: ConversationState) {
         guard !state.streamBuffer.isEmpty else { return }
         let chunk = state.streamBuffer
@@ -859,7 +869,6 @@ public final class ChatViewModel {
         guard let id = state.streamMessageId,
               let idx = state.messages.firstIndex(where: { $0.id == id }) else { return }
         state.messages[idx].content += chunk
-        state.messages[idx].reparse()
     }
 
     private func finishStream(state: ConversationState, assistantId: String, sessionId: String, store: AppStore, errorText: String?, turnId: UUID, userStopped: Bool = false) {

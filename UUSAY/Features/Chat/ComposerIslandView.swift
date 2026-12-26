@@ -33,6 +33,10 @@ public struct ComposerIslandView: View {
     @State private var keepControlsExpanded = false
     @State private var restoreFocusAfterPicker = false
     @State private var isLoadingPhotos = false
+    @State private var keyboard = KeyboardObserver()
+    @State private var pendingPlusExpandTask: Task<Void, Never>?
+
+    @ScaledMetric(relativeTo: .caption) private var permissionChipWidth: CGFloat = 64
 
     // Permission popover keeps the composer engaged while the system menu opens.
     @State private var permissionPickerPresented = false
@@ -78,7 +82,7 @@ public struct ComposerIslandView: View {
     /// Voice mode deliberately does NOT change the horizontal shell width, so
     /// pressing the mic never shifts the control out from under the finger.
     private var showsExpandedControls: Bool {
-        isInputFocused || store.chat.isEditing || canSend || isPlusExpanded || store.chat.isStreaming || keepControlsExpanded || permissionPickerPresented
+        isInputFocused || store.chat.isEditing || canSend || isPlusExpanded || store.chat.isStreaming || keepControlsExpanded || permissionPickerPresented || pendingPlusExpandTask != nil
     }
 
     /// Visible voice surface includes the preparation window (touch-down, touch
@@ -132,8 +136,22 @@ public struct ComposerIslandView: View {
         .padding(.top, UUSAYSpacing.xxs)
         .padding(.bottom, UUSAYSpacing.xs)
         .animation(Self.contentSpring, value: showsExpandedControls)
+        .animation(Self.contentSpring, value: isPlusExpanded)
         .animation(Self.contentSpring, value: chat.attachments.count)
         .animation(Self.contentSpring, value: isVoiceSessionActive)
+        .onChange(of: isInputFocused) { _, focused in
+            if focused {
+                pendingPlusExpandTask?.cancel()
+                pendingPlusExpandTask = nil
+                if isPlusExpanded {
+                    isPlusExpanded = false
+                }
+            }
+        }
+        .onDisappear {
+            pendingPlusExpandTask?.cancel()
+            pendingPlusExpandTask = nil
+        }
         .onChange(of: store.voice.isRecording) { _, recording in
             if !recording, !holdStartInFlight, !isMicTouchDown, !isFinalizingVoice {
                 voiceFlowActive = false
@@ -315,15 +333,11 @@ public struct ComposerIslandView: View {
             .padding(.vertical, UUSAYSpacing.sm)
             .frame(minHeight: UUSAYSize.control)
 
-            if showsExpandedControls && !chat.isEditing {
-                permissionChip
-                    // Grow out of the trailing side of the input row (the same
-                    // direction the shell expands), never up from the bottom edge.
-                    .transition(.asymmetric(
-                        insertion: .scale(scale: 0.55, anchor: UnitPoint(x: 1, y: 0.5)).combined(with: .opacity),
-                        removal: .scale(scale: 0.75, anchor: UnitPoint(x: 1, y: 0.5)).combined(with: .opacity)
-                    ))
-                    .padding(.trailing, UUSAYSpacing.xxs)
+            if !chat.isEditing {
+                // Always mounted, revealed by width from the trailing edge. Focus,
+                // typing and the + tray all drive the exact same layout animation,
+                // so the chip grows in place instead of flying in from a corner.
+                permissionChipSlot
             }
 
             // Voice is never removed by expansion. It yields the trailing slot
@@ -348,6 +362,17 @@ public struct ComposerIslandView: View {
     }
 
     // MARK: - Permission Chip (popover keeps focus & expanded controls stable)
+
+    private var permissionChipSlot: some View {
+        permissionChip
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(width: showsExpandedControls ? permissionChipWidth : 0, alignment: .trailing)
+            .clipped()
+            .opacity(showsExpandedControls ? 1 : 0)
+            .allowsHitTesting(showsExpandedControls)
+            .accessibilityHidden(!showsExpandedControls)
+            .padding(.trailing, showsExpandedControls ? UUSAYSpacing.xxs : 0)
+    }
 
     private var permissionChip: some View {
         Button {
@@ -907,16 +932,38 @@ public struct ComposerIslandView: View {
 
     private func togglePlus() {
         HapticsEngine.button(store.prefs, style: .light)
-        withAnimation(Self.contentSpring) {
-            isPlusExpanded.toggle()
+        if isPlusExpanded {
+            pendingPlusExpandTask?.cancel()
+            pendingPlusExpandTask = nil
+            isPlusExpanded = false
+            return
         }
+        if isInputFocused || keyboard.height > 1 {
+            // Expanding the bottom safe-area bar while the keyboard's own
+            // safe-area animation is running makes SwiftUI reconcile two
+            // competing height animations each frame (the lag/stutter/white
+            // flash when the keyboard is up). Dismiss the keyboard first, wait
+            // for it to finish, then run the exact same expansion path as the
+            // already-smooth keyboard-hidden case.
+            pendingPlusExpandTask?.cancel()
+            isInputFocused = false
+            pendingPlusExpandTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+                pendingPlusExpandTask = nil
+                guard !isInputFocused, keyboard.height <= 1 else { return }
+                isPlusExpanded = true
+            }
+            return
+        }
+        isPlusExpanded = true
     }
 
     private func closePlus() {
         guard isPlusExpanded else { return }
-        withAnimation(Self.contentSpring) {
-            isPlusExpanded = false
-        }
+        pendingPlusExpandTask?.cancel()
+        pendingPlusExpandTask = nil
+        isPlusExpanded = false
     }
 
     // MARK: - Voice State Machine (touch down → hold → release / slide cancel)

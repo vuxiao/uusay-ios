@@ -2,22 +2,24 @@ import Combine
 import SwiftUI
 import UIKit
 
+/// Scroll state shared by the message thread and the floating back-to-bottom orb.
+/// Keeping it in a small observable object means token-by-token content updates
+/// never invalidate the composer or the rest of ChatScreen.
+@MainActor
+@Observable
+final class ChatScrollModel {
+    var scrollPosition = ScrollPosition(edge: .bottom)
+    var bottomDistance: CGFloat = 0
+    var composerGlobalFrame: CGRect = .zero
+}
+
 public struct ChatScreen: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
 
-    @Environment(\.scenePhase) private var scenePhase
     @FocusState private var isInputFocused: Bool
     @State private var isPlusExpanded = false
-    @State private var isFollowingTail = true
-    @State private var isUserScrolling = false
-    @State private var bottomDistance: CGFloat = 0
-    @State private var bottomPinTask: Task<Void, Never>?
-    @State private var tailFollowTask: Task<Void, Never>?
-    @State private var suppressTailTask: Task<Void, Never>?
-    @State private var suppressTailPin = false
-    @State private var userScrollBegan = false
-    @State private var keyboard = KeyboardObserver()
+    @State private var scrollModel = ChatScrollModel()
     @State private var showSessionFilesSheet = false
     @State private var showRenameAlert = false
     @State private var renameText = ""
@@ -26,71 +28,67 @@ public struct ChatScreen: View {
 
     public init() {}
 
-    private let bottomAnchorID = "chat-bottom-anchor"
-
     public var body: some View {
-        ScrollViewReader { proxy in
-            chatContent(chat: store.chat, proxy: proxy)
-        }
-        .toolbar(.hidden, for: .navigationBar)
-        .sheet(isPresented: $showSessionFilesSheet) {
-            NavigationStack {
-                UUSAYUnifiedPage(title: "本对话文件", leadingMode: .close) {
-                    if store.chat.sessionFiles.isEmpty {
-                        ContentUnavailableView("暂无关联文件", systemImage: "doc", description: Text("上传的文件或助手读写过的主机路径会自动汇集在这里。"))
-                            .padding(.top, 24)
-                    } else {
-                        UUSAYCardGroup {
-                            ForEach(Array(store.chat.sessionFiles.enumerated()), id: \.element) { idx, p in
-                                Button {
-                                    showSessionFilesSheet = false
-                                    store.push(.editor(path: p))
-                                } label: {
-                                    UUSAYRowContent(icon: "doc.text", title: (p as NSString).lastPathComponent, subtitle: p, showsChevron: true)
-                                }
-                                .buttonStyle(.plain)
-                                if idx < store.chat.sessionFiles.count - 1 {
-                                    UUSAYCardDivider(leadingInset: 52)
+        chatContent(chat: store.chat)
+            .toolbar(.hidden, for: .navigationBar)
+            .sheet(isPresented: $showSessionFilesSheet) {
+                NavigationStack {
+                    UUSAYUnifiedPage(title: "本对话文件", leadingMode: .close) {
+                        if store.chat.sessionFiles.isEmpty {
+                            ContentUnavailableView("暂无关联文件", systemImage: "doc", description: Text("上传的文件或助手读写过的主机路径会自动汇集在这里。"))
+                                .padding(.top, 24)
+                        } else {
+                            UUSAYCardGroup {
+                                ForEach(Array(store.chat.sessionFiles.enumerated()), id: \.element) { idx, p in
+                                    Button {
+                                        showSessionFilesSheet = false
+                                        store.push(.editor(path: p))
+                                    } label: {
+                                        UUSAYRowContent(icon: "doc.text", title: (p as NSString).lastPathComponent, subtitle: p, showsChevron: true)
+                                    }
+                                    .buttonStyle(.plain)
+                                    if idx < store.chat.sessionFiles.count - 1 {
+                                        UUSAYCardDivider(leadingInset: 52)
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                .presentationDetents([.medium, .large])
             }
-            .presentationDetents([.medium, .large])
-        }
-        .confirmationDialog("删除当前对话？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                if let sid = currentSessionIdForDeletion {
-                    Task { await store.deleteSession(SessionSummary(id: sid, title: store.chat.sessionTitle)) }
+            .confirmationDialog("删除当前对话？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    if let sid = currentSessionIdForDeletion {
+                        Task { await store.deleteSession(SessionSummary(id: sid, title: store.chat.sessionTitle)) }
+                    }
+                    currentSessionIdForDeletion = nil
                 }
-                currentSessionIdForDeletion = nil
+                Button("取消", role: .cancel) {
+                    currentSessionIdForDeletion = nil
+                }
+            } message: {
+                Text("删除后服务端记录不可恢复。")
             }
-            Button("取消", role: .cancel) {
-                currentSessionIdForDeletion = nil
-            }
-        } message: {
-            Text("删除后服务端记录不可恢复。")
-        }
-        .alert("重命名对话", isPresented: $showRenameAlert) {
-            TextField("新标题", text: $renameText)
-            Button("取消", role: .cancel) {}
-            Button("保存") {
-                if let sid = store.chat.sessionId, !renameText.trimmingCharacters(in: .whitespaces).isEmpty {
-                    let clean = renameText.trimmingCharacters(in: .whitespaces)
-                    store.prefs.customSessionTitles[sid] = clean
-                    store.chat.sessionTitle = clean
+            .alert("重命名对话", isPresented: $showRenameAlert) {
+                TextField("新标题", text: $renameText)
+                Button("取消", role: .cancel) {}
+                Button("保存") {
+                    if let sid = store.chat.sessionId, !renameText.trimmingCharacters(in: .whitespaces).isEmpty {
+                        let clean = renameText.trimmingCharacters(in: .whitespaces)
+                        store.prefs.customSessionTitles[sid] = clean
+                        store.chat.sessionTitle = clean
+                    }
                 }
             }
-        }
-        .onAppear {
-            store.stopSpeechHandler = {
-                MessageSpeechPlayer.shared.stop()
+            .onAppear {
+                store.stopSpeechHandler = {
+                    MessageSpeechPlayer.shared.stop()
+                }
             }
-        }
     }
 
-    private func chatContent(chat: ChatViewModel, proxy: ScrollViewProxy) -> some View {
+    private func chatContent(chat: ChatViewModel) -> some View {
         ZStack(alignment: .top) {
             UUSAYTheme.surfaceBackground(scheme)
                 .ignoresSafeArea()
@@ -102,18 +100,12 @@ public struct ChatScreen: View {
             )
             .ignoresSafeArea(edges: .top)
 
-            Group {
-                if chat.messages.isEmpty {
-                    if chat.isLoadingSession {
-                        loadingSessionView
-                    } else {
-                        emptyWelcomeView
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                } else {
-                    messageScrollView(chat: chat, proxy: proxy)
-                }
-            }
+            ChatMessageArea(
+                chat: chat,
+                model: scrollModel,
+                onFocusInput: { isInputFocused = true },
+                placeholder: { emptyWelcomeView }
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // Native iOS 26 scroll-edge effect only samples content that physically
             // scrolls underneath a safe-area bar. Keeping the composer in a true
@@ -122,321 +114,36 @@ public struct ChatScreen: View {
                 floatingTopBar
             }
             .safeAreaBar(edge: .bottom, spacing: 0) {
-                bottomChrome(proxy: proxy)
+                bottomChrome
             }
+
+            // The orb must live in the full-screen layer, not inside the bottom
+            // safe-area bar: the bar's hosting container clips touches that fall
+            // outside its own bounds, leaving a visible but untappable button.
+            ChatScrollOrbLayer(model: scrollModel)
+                .ignoresSafeArea()
+                .zIndex(30)
         }
         .onChange(of: chat.sessionId) { _, _ in
-            resetScrollForNewConversation(proxy: proxy)
-            if chat.isStreaming {
-                startTailFollowLoop(chat: chat, proxy: proxy)
-            }
+            scrollModel.scrollPosition = ScrollPosition(edge: .bottom)
+            scrollModel.bottomDistance = 0
             if isPlusExpanded {
                 withAnimation(UUSAYMotion.standard) {
                     isPlusExpanded = false
                 }
             }
         }
-        .onChange(of: chat.messages.isEmpty) { _, isEmpty in
-            if isEmpty { resetScrollForNewConversation(proxy: proxy) }
-        }
-        .onChange(of: chat.isStreaming) { _, streaming in
-            if streaming {
-                startTailFollowLoop(chat: chat, proxy: proxy)
-            } else {
-                tailFollowTask?.cancel()
-                tailFollowTask = nil
-                if isFollowingTail && !isUserScrolling && !suppressTailPin {
-                    scheduleBottomPin(proxy: proxy, animated: false)
-                }
-            }
-        }
-        .onChange(of: isPlusExpanded) { _, _ in
-            // The bottom safe-area bar is changing height; let the system resize the
-            // scroll viewport without our tail pin calling scrollTo on every frame.
-            beginComposerResize(proxy: proxy)
-        }
-        .onChange(of: store.voice.isRecording) { _, _ in
-            beginComposerResize(proxy: proxy)
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active, isFollowingTail {
-                scheduleBottomPin(proxy: proxy, animated: false)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.userDidTakeScreenshotNotification)) { _ in
-            if isFollowingTail {
-                scheduleBottomPin(proxy: proxy, animated: false)
-            }
-        }
-        .onAppear {
-            if isFollowingTail {
-                scheduleBottomPin(proxy: proxy, animated: false)
-            }
-            if chat.isStreaming {
-                startTailFollowLoop(chat: chat, proxy: proxy)
-            }
-        }
-        .onDisappear {
-            bottomPinTask?.cancel()
-            tailFollowTask?.cancel()
-            suppressTailTask?.cancel()
-        }
     }
 
-    // MARK: - Message Scroll (explicit bottom anchor, real visible tail distance)
+    // MARK: - Bottom Safe-Area Bar (composer + measured frame for floating orb)
 
-    private var shouldShowScrollOrb: Bool {
-        !store.chat.messages.isEmpty && !isFollowingTail && bottomDistance > 56
-    }
-
-    private func messageScrollView(chat: ChatViewModel, proxy: ScrollViewProxy) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: UUSAYSpacing.lg) {
-                ForEach(chat.messages) { msg in
-                    MessageRowView(
-                        message: msg,
-                        onToggleWork: {
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                                store.chat.toggleWorkExpanded(messageId: msg.id)
-                            }
-                        },
-                        onEditUserMessage: {
-                            HapticsEngine.button(store.prefs, style: .light)
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                                store.chat.beginEditing(messageId: msg.id)
-                            }
-                            isInputFocused = true
-                        },
-                        onQuoteText: { selected in
-                            HapticsEngine.button(store.prefs, style: .light)
-                            let quoteBlock = selected
-                                .components(separatedBy: "\n")
-                                .prefix(6)
-                                .map { "> \($0)" }
-                                .joined(separator: "\n")
-                            let cur = store.chat.inputText
-                            store.chat.inputText = cur.isEmpty ? "\(quoteBlock)\n\n" : "\(cur)\n\(quoteBlock)\n\n"
-                            isInputFocused = true
-                        },
-                        onFork: {
-                            Task { await store.chat.forkAt(messageId: msg.id, store: store) }
-                        },
-                        onRetry: {
-                            Task { await store.chat.retryTurn(messageId: msg.id, store: store) }
-                        }
-                    )
-                }
-                Color.clear
-                    .frame(height: 1)
-                    .id(bottomAnchorID)
-                    .onGeometryChange(for: CGFloat.self) { geo in
-                        geo.frame(in: .named("chatScrollContent")).maxY
-                    } action: { _ in
-                        // Content grew (streaming token, tool card, attachment).
-                        // Keep the tail pinned without ever treating growth as a user scroll.
-                        guard isFollowingTail, !isUserScrolling, !suppressTailPin else { return }
-                        scheduleBottomPin(proxy: proxy, animated: false)
-                    }
-            }
-            .padding(.horizontal, UUSAYTheme.screenSideMargin)
-            .padding(.top, UUSAYSpacing.sm)
-            .padding(.bottom, UUSAYSpacing.xs)
-            .coordinateSpace(.named("chatScrollContent"))
-        }
-        // A session gets a fresh ScrollView + bottom anchor: no stale offset or
-        // indicator snapshot can survive a session switch.
-        .id(chat.sessionId ?? "__draft_chat__")
-        .defaultScrollAnchor(.bottom)
-        .scrollIndicators(.hidden)
-        .scrollDismissesKeyboard(.interactively)
-        .scrollEdgeEffectStyle(.soft, for: .all)
-        .onAppear {
-            if isFollowingTail { scheduleBottomPin(proxy: proxy, animated: false) }
-        }
-        .onScrollPhaseChange { _, newPhase in
-            switch newPhase {
-            case .tracking:
-                // Only a real touch on the scroll view can begin a user detach.
-                userScrollBegan = true
-                isUserScrolling = true
-            case .interacting, .decelerating:
-                userScrollBegan = true
-                isUserScrolling = true
-            case .idle:
-                isUserScrolling = false
-                // Keyboard/composer/layout changes also pass through `.idle`.
-                // They must never mark the conversation as scrolled away.
-                guard userScrollBegan else { return }
-                userScrollBegan = false
-                guard !chat.messages.isEmpty else {
-                    isFollowingTail = true
-                    return
-                }
-                if bottomDistance <= 56 {
-                    isFollowingTail = true
-                    if bottomDistance > 2 && !suppressTailPin {
-                        scheduleBottomPin(proxy: proxy, animated: false)
-                    }
-                } else {
-                    isFollowingTail = false
-                }
-            case .animating:
-                // Programmatic scrolls (send, keyboard relayout, orb tap) are not
-                // user detaches.
-                break
-            @unknown default:
-                break
-            }
-        }
-        .onScrollGeometryChange(for: CGFloat.self) { geo in
-            // `visibleRect` is expressed in content coordinates. Its distance to
-            // `contentSize.maxY` is exact, independent of safe-area insets/keyboard.
-            max(0, geo.contentSize.height - geo.visibleRect.maxY)
-        } action: { _, distance in
-            bottomDistance = distance
-            guard !chat.messages.isEmpty else { return }
-            if isUserScrolling {
-                if distance > 56 {
-                    isFollowingTail = false
-                } else if distance <= 24 {
-                    isFollowingTail = true
-                }
-            } else if isFollowingTail, !suppressTailPin, distance > 4 {
-                scheduleBottomPin(proxy: proxy, animated: false)
-            }
-        }
-        .onChange(of: chat.messages.count) { oldCount, newCount in
-            if newCount > oldCount {
-                followBottom(proxy: proxy, animated: false)
-            }
-        }
-        .onChange(of: chat.messages.last) { _, _ in
-            guard isFollowingTail, !isUserScrolling, !suppressTailPin else { return }
-            scheduleBottomPin(proxy: proxy, animated: false)
-        }
-        .onChange(of: keyboard.height) { _, _ in
-            if isFollowingTail && !isUserScrolling && !suppressTailPin {
-                scheduleBottomPin(proxy: proxy, animated: false)
-            }
-        }
-    }
-
-    /// While the message is streaming, keep a lightweight 30Hz tail pin alive.
-    /// It does not depend on any single geometry callback firing; only a genuine
-    /// user drag away from the bottom suspends it.
-    private func startTailFollowLoop(chat: ChatViewModel, proxy: ScrollViewProxy) {
-        tailFollowTask?.cancel()
-        tailFollowTask = Task { @MainActor in
-            while !Task.isCancelled {
-                if !chat.isStreaming { break }
-                if isFollowingTail && !isUserScrolling && !suppressTailPin {
-                    proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-                }
-                try? await Task.sleep(for: .milliseconds(33))
-            }
-        }
-    }
-
-    /// Composer height changes (plus tray, voice strip) animate the bottom
-    /// safe-area bar. Suppress scroll pinning for that short window so the
-    /// scroll view can follow the system resize without fighting it each frame.
-    private func beginComposerResize(proxy: ScrollViewProxy) {
-        suppressTailTask?.cancel()
-        suppressTailPin = true
-        suppressTailTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(360))
-            guard !Task.isCancelled else { return }
-            suppressTailPin = false
-            if isFollowingTail && !isUserScrolling {
-                scheduleBottomPin(proxy: proxy, animated: false)
-            }
-        }
-    }
-
-    private func scheduleBottomPin(proxy: ScrollViewProxy, animated: Bool) {
-        guard !suppressTailPin else { return }
-        bottomPinTask?.cancel()
-        bottomPinTask = Task { @MainActor in
-            await Task.yield()
-            guard !Task.isCancelled, isFollowingTail, !isUserScrolling, !suppressTailPin else { return }
-            if animated {
-                withAnimation(UUSAYMotion.standard) {
-                    proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-                }
-                return
-            }
-            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-            // Two quiet follow-up passes catch content that expanded after the
-            // first layout pass (markdown blocks/reparse/table measurement).
-            for delay in [50, 130] {
-                try? await Task.sleep(for: .milliseconds(delay))
-                guard !Task.isCancelled, isFollowingTail, !isUserScrolling, !suppressTailPin else { return }
-                proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-            }
-        }
-    }
-
-    private func followBottom(proxy: ScrollViewProxy, animated: Bool) {
-        isFollowingTail = true
-        isUserScrolling = false
-        userScrollBegan = false
-        bottomDistance = 0
-        scheduleBottomPin(proxy: proxy, animated: animated)
-    }
-
-    private func resetScrollForNewConversation(proxy: ScrollViewProxy) {
-        bottomPinTask?.cancel()
-        tailFollowTask?.cancel()
-        tailFollowTask = nil
-        suppressTailTask?.cancel()
-        suppressTailPin = false
-        isFollowingTail = true
-        isUserScrolling = false
-        userScrollBegan = false
-        bottomDistance = 0
-        bottomPinTask = Task { @MainActor in
-            for delay in [0, 40, 160] {
-                if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
-                guard !Task.isCancelled, isFollowingTail, !isUserScrolling else { return }
-                await Task.yield()
-                proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-            }
-        }
-    }
-
-    private var loadingSessionView: some View {
-        VStack(spacing: 12) {
-            ProgressView()
-                .controlSize(.regular)
-            Text("正在加载对话…")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    // MARK: - Bottom Safe-Area Bar (scroll orb overlay + composer)
-
-    private func bottomChrome(proxy: ScrollViewProxy) -> some View {
+    private var bottomChrome: some View {
         ComposerIslandView(isInputFocused: $isInputFocused, isPlusExpanded: $isPlusExpanded)
             .padding(.top, UUSAYSpacing.xs)
-            .overlay(alignment: .top) {
-                if shouldShowScrollOrb {
-                    Button {
-                        followBottom(proxy: proxy, animated: true)
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: UUSAYSize.icon16, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .uusayGlassCircle(interactive: true)
-                    .offset(y: -UUSAYSize.control)
-                    .transition(.scale(scale: 0.86).combined(with: .opacity))
-                    .accessibilityLabel("回到底部")
-                }
+            .onGeometryChange(for: CGRect.self) { geo in
+                geo.frame(in: .global)
+            } action: { frame in
+                scrollModel.composerGlobalFrame = frame
             }
     }
 
@@ -665,5 +372,175 @@ public struct ChatScreen: View {
             Spacer()
         }
         .padding(.bottom, 24)
+    }
+}
+
+// MARK: - Message Thread (isolated from the composer so streaming only invalidates the tail)
+
+private struct ChatMessageArea<Placeholder: View>: View {
+    @Environment(AppStore.self) private var store
+    let chat: ChatViewModel
+    let model: ChatScrollModel
+    let onFocusInput: () -> Void
+    @ViewBuilder let placeholder: () -> Placeholder
+
+    var body: some View {
+        @Bindable var scroll = model
+
+        ZStack {
+            if chat.messages.isEmpty {
+                if chat.isLoadingSession {
+                    loadingSessionView
+                } else {
+                    placeholder()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: UUSAYSpacing.lg) {
+                        ForEach(chat.messages) { msg in
+                            MessageRowView(
+                                message: msg,
+                                onToggleWork: {
+                                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                                        store.chat.toggleWorkExpanded(messageId: msg.id)
+                                    }
+                                },
+                                onEditUserMessage: {
+                                    HapticsEngine.button(store.prefs, style: .light)
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                        store.chat.beginEditing(messageId: msg.id)
+                                    }
+                                    onFocusInput()
+                                },
+                                onQuoteText: { selected in
+                                    HapticsEngine.button(store.prefs, style: .light)
+                                    let quoteBlock = selected
+                                        .components(separatedBy: "\n")
+                                        .prefix(6)
+                                        .map { "> \($0)" }
+                                        .joined(separator: "\n")
+                                    let cur = store.chat.inputText
+                                    store.chat.inputText = cur.isEmpty ? "\(quoteBlock)\n\n" : "\(cur)\n\(quoteBlock)\n\n"
+                                    onFocusInput()
+                                },
+                                onFork: {
+                                    Task { await store.chat.forkAt(messageId: msg.id, store: store) }
+                                },
+                                onRetry: {
+                                    Task { await store.chat.retryTurn(messageId: msg.id, store: store) }
+                                }
+                            )
+                            .equatable()
+                        }
+                    }
+                    .padding(.horizontal, UUSAYTheme.screenSideMargin)
+                    .padding(.top, UUSAYSpacing.sm)
+                    .padding(.bottom, UUSAYSpacing.xs)
+                }
+                // A session gets a fresh ScrollView: no stale offset or indicator
+                // snapshot can survive a session switch.
+                .id(chat.sessionId ?? "__draft_chat__")
+                .defaultScrollAnchor(.bottom)
+                // Native bottom-edge tracking: while the position stays at the
+                // bottom edge, content growth (streaming tokens, keyboard or
+                // composer height changes) is followed by SwiftUI itself with no
+                // per-frame scrollTo fights. The moment the user drags away,
+                // SwiftUI updates the position to a point and auto-follow stops.
+                .scrollPosition($scroll.scrollPosition)
+                .scrollIndicators(.automatic)
+                .scrollDismissesKeyboard(.interactively)
+                .scrollEdgeEffectStyle(.soft, for: .all)
+                .onScrollGeometryChange(for: CGFloat.self) { geo in
+                    // `visibleRect` is expressed in content coordinates and already
+                    // accounts for content insets; distance 0 means true bottom.
+                    max(0, geo.contentSize.height - geo.visibleRect.maxY)
+                } action: { _, distance in
+                    model.bottomDistance = distance
+                }
+                .onScrollPhaseChange { _, phase in
+                    guard phase == .idle, !chat.messages.isEmpty else { return }
+                    // If a manual scroll settles at the tail, re-arm the native
+                    // bottom-edge tracking so later streaming follows again.
+                    if model.bottomDistance <= 8 {
+                        model.scrollPosition.scrollTo(edge: .bottom)
+                    }
+                }
+                .onChange(of: chat.messages.count) { oldCount, newCount in
+                    if newCount > oldCount {
+                        pinToBottom(animated: false)
+                    }
+                }
+                .onAppear {
+                    pinToBottom(animated: false)
+                }
+            }
+        }
+    }
+
+    private func pinToBottom(animated: Bool) {
+        if animated {
+            withAnimation(UUSAYMotion.standard) {
+                model.scrollPosition.scrollTo(edge: .bottom)
+                model.bottomDistance = 0
+            }
+        } else {
+            model.scrollPosition.scrollTo(edge: .bottom)
+            model.bottomDistance = 0
+        }
+    }
+
+    private var loadingSessionView: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.regular)
+            Text("正在加载对话…")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - Floating Back-to-Bottom Orb (root overlay, outside the clipped bottom bar)
+
+private struct ChatScrollOrbLayer: View {
+    @Environment(AppStore.self) private var store
+    let model: ChatScrollModel
+
+    var body: some View {
+        let show = !store.chat.messages.isEmpty && model.bottomDistance > 56
+
+        GeometryReader { geo in
+            if show {
+                Button {
+                    HapticsEngine.button(store.prefs, style: .light)
+                    withAnimation(UUSAYMotion.standard) {
+                        model.scrollPosition.scrollTo(edge: .bottom)
+                        model.bottomDistance = 0
+                    }
+                } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: UUSAYSize.icon16, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .uusayGlassCircle(interactive: true)
+                .position(x: geo.size.width / 2, y: orbCenterY(screenHeight: geo.size.height))
+                .transition(.scale(scale: 0.86).combined(with: .opacity))
+                .accessibilityLabel("回到底部")
+            }
+        }
+        .animation(UUSAYMotion.quick, value: show)
+    }
+
+    private func orbCenterY(screenHeight: CGFloat) -> CGFloat {
+        let composerTop = model.composerGlobalFrame.minY
+        if composerTop > 40 {
+            return max(70, composerTop - UUSAYSpacing.xs - UUSAYSize.control / 2)
+        }
+        return max(120, screenHeight - 160)
     }
 }

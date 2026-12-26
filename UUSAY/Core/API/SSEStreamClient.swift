@@ -74,10 +74,36 @@ public enum SSEStreamClient {
                             continue
                         }
                         if line.hasPrefix("event:") {
+                            if !dataLines.isEmpty { flushFrame() }
                             currentEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
                         } else if line.hasPrefix("data:") {
                             let piece = line.dropFirst(5)
-                            dataLines.append(piece.hasPrefix(" ") ? String(piece.dropFirst()) : String(piece))
+                            let payload = piece.hasPrefix(" ") ? String(piece.dropFirst()) : String(piece)
+                            if payload == "[DONE]" {
+                                if !dataLines.isEmpty { flushFrame() }
+                                continuation.yield(.done(ok: true))
+                                continue
+                            }
+                            // Fast path: one complete event on a single data line.
+                            // Never hold every token until a blank line/EOF if the
+                            // gateway omits SSE frame separators or sends NDJSON
+                            // behind `data:` prefixes. `currentEvent` persists for
+                            // repeated data lines of the same named event.
+                            if dataLines.isEmpty,
+                               let parsed = parseEvent(name: currentEvent, data: payload, decoder: decoder) {
+                                continuation.yield(parsed)
+                                continue
+                            }
+                            dataLines.append(payload)
+                            // Complete a multi-line JSON payload as soon as its
+                            // final line arrives, without waiting for a blank line.
+                            if dataLines.count > 1 {
+                                let joined = dataLines.joined(separator: "\n")
+                                if let parsed = parseEvent(name: currentEvent, data: joined, decoder: decoder) {
+                                    dataLines.removeAll(keepingCapacity: true)
+                                    continuation.yield(parsed)
+                                }
+                            }
                         } else if line.hasPrefix("{") {
                             // Some gateways stream newline-delimited JSON instead of
                             // named SSE frames. Parse the object directly so replies
@@ -104,11 +130,20 @@ public enum SSEStreamClient {
     private static func parseEvent(name: String, data: String, decoder: JSONDecoder) -> AgentSSEEvent? {
         let trimmed = data.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed == "[DONE]" { return .done(ok: true) }
+        if trimmed.isEmpty { return nil }
 
-        guard let jsonData = trimmed.data(using: .utf8),
-              let value = try? decoder.decode(JSONValue.self, from: jsonData),
-              let obj = value.objectValue else {
-            if name == "delta" && !data.isEmpty {
+        var eventName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let jsonData = trimmed.data(using: .utf8)
+        let value = jsonData.flatMap { try? decoder.decode(JSONValue.self, from: $0) }
+
+        guard let value, let obj = value.objectValue else {
+            // Plain-text SSE payloads (e.g. `event: delta\ndata: 你好`). Do not
+            // mistake a partial JSON object for plain text while buffering.
+            if let plain = value?.stringValue, !plain.isEmpty {
+                return isDeltaName(eventName) ? .delta(plain) : nil
+            }
+            let looksLikeJSON = trimmed.hasPrefix("{") || trimmed.hasPrefix("[") || trimmed.hasPrefix("\"")
+            if !looksLikeJSON, isDeltaName(eventName) {
                 return .delta(data)
             }
             return nil
@@ -124,7 +159,7 @@ public enum SSEStreamClient {
         // Named SSE events use the `event:` field. Many gateways instead send a
         // single `message` event (or no event name) whose JSON payload carries
         // `type`. Resolve both so server-side format changes do not blank replies.
-        var kind = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var kind = eventName
         if kind.isEmpty || kind == "message" {
             kind = str("type", "event", "kind") ?? ""
         }
@@ -134,8 +169,13 @@ public enum SSEStreamClient {
             return .phase(str("phase", "text", "label", "status") ?? "")
         case "status":
             return .status(str("text", "message", "label", "status") ?? "")
-        case "delta", "text_delta", "message_delta", "output_text_delta", "token":
-            return .delta(str("text", "delta", "content", "token") ?? "")
+        case "delta", "text_delta", "message_delta", "output_text_delta", "token",
+             "content_block_delta", "response_text_delta", "response.output_text.delta",
+             "answer_delta", "stream_delta", "assistant_delta", "text":
+            if let text = extractDeltaText(from: obj) {
+                return .delta(text)
+            }
+            return isDeltaName(kind) ? .delta("") : nil
         case "tool_start", "toolStart", "tool_call", "toolCall":
             return .toolStart(
                 id: str("id", "tool_call_id") ?? UUID().uuidString,
@@ -170,7 +210,7 @@ public enum SSEStreamClient {
         case "subagent_delta", "subagentDelta":
             return .subagentDelta(
                 id: str("id") ?? "",
-                text: str("text", "delta", "content") ?? ""
+                text: extractDeltaText(from: obj) ?? ""
             )
         case "subagent_done", "subagentDone":
             return .subagentDone(
@@ -179,7 +219,7 @@ public enum SSEStreamClient {
                 summary: str("summary", "reply", "text") ?? ""
             )
         case "outbox_hold", "outboxHold":
-            if let item = try? decoder.decode(OutboxItemDTO.self, from: jsonData) {
+            if let jsonData, let item = try? decoder.decode(OutboxItemDTO.self, from: jsonData) {
                 return .outboxHold(item)
             }
             return nil
@@ -202,14 +242,68 @@ public enum SSEStreamClient {
         }
 
         // Unnamed message payloads: infer the obvious shapes instead of dropping.
-        if str("delta") != nil {
-            return .delta(str("text", "delta", "content", "token") ?? "")
+        if let text = extractDeltaText(from: obj) {
+            let deltaLikeKey = obj["delta"] != nil || obj["choices"] != nil || obj["content"] != nil || obj["text"] != nil
+            let deltaLikeType = kind.lowercased().contains("delta") || kind.lowercased().contains("token") || kind.lowercased().contains("chunk")
+            if deltaLikeKey || deltaLikeType {
+                return .delta(text)
+            }
         }
         if obj["done"]?.boolValue == true {
             return .done(ok: obj["ok"]?.boolValue ?? true)
         }
         if let phase = str("phase") { return .phase(phase) }
         if let err = str("error") { return .error(err) }
+        return nil
+    }
+
+    private static func isDeltaName(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        if lower.isEmpty || lower == "message" { return false }
+        return lower == "delta" || lower == "token" || lower == "text" || lower.contains("delta") || lower.contains("token")
+    }
+
+    /// Pulls assistant delta text out of the common payload shapes:
+    /// `{text}`, `{delta: "..."}`, `{delta: {text/content}}`,
+    /// `{content: [{type:"text", text:"..."}]}`, `{message: {content}}`,
+    /// `{choices:[{delta:{content}}]}`.
+    private static func extractDeltaText(from obj: [String: JSONValue]) -> String? {
+        for key in ["text", "token", "content"] {
+            if let s = textValue(obj[key]), !s.isEmpty { return s }
+        }
+        if let d = obj["delta"] {
+            if let s = textValue(d), !s.isEmpty { return s }
+        }
+        if let m = obj["message"], let s = textValue(m), !s.isEmpty { return s }
+        if let choices = obj["choices"]?.arrayValue {
+            var out = ""
+            for choice in choices {
+                guard let c = choice.objectValue else { continue }
+                if let s = textValue(c["delta"]) ?? textValue(c["message"]) ?? textValue(c["text"]) {
+                    out += s
+                }
+            }
+            if !out.isEmpty { return out }
+        }
+        if let data = obj["data"], let s = textValue(data), !s.isEmpty { return s }
+        return nil
+    }
+
+    private static func textValue(_ value: JSONValue?) -> String? {
+        guard let value else { return nil }
+        if let s = value.stringValue { return s }
+        if let arr = value.arrayValue {
+            let joined = arr.compactMap { textValue($0) }.joined()
+            return joined.isEmpty ? nil : joined
+        }
+        if let o = value.objectValue {
+            for key in ["text", "content", "delta", "value", "output_text"] {
+                if let s = o[key]?.stringValue, !s.isEmpty { return s }
+                if let nested = o[key], let s = textValue(nested), !s.isEmpty, nested.objectValue != nil || nested.arrayValue != nil {
+                    return s
+                }
+            }
+        }
         return nil
     }
 }
