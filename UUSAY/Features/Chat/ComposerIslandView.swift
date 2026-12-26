@@ -90,26 +90,28 @@ public struct ComposerIslandView: View {
         voiceFlowActive || isFinalizingVoice || store.voice.isRecording
     }
 
-    public var body: some View {
-        @Bindable var chat = store.chat
+    private static func clamp(_ value: CGFloat) -> CGFloat {
+        max(0, min(1, value))
+    }
 
+    @ViewBuilder
+    private func islandBody(expanded: CGFloat, tray: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             // Integrated Doubao-style Edit Banner
-            if chat.isEditing {
+            if store.chat.isEditing {
                 editBanner
             }
 
             // The `+` tray lives INSIDE the same glass shell and is revealed by
-            // moving only the shell's TOP edge upward. Fix the tray at its natural
-            // height BEFORE the animated window: otherwise SwiftUI feeds the
-            // intermediate height into the tray's VStack, compressing the tiles /
-            // chips into each other and floating the input row's controls mid-shell
-            // while the height (or keyboard) is animating. The window stays clipped
-            // by the glass shell and simply uncovers the static tray from the bottom.
+            // moving only the shell's TOP edge upward. Keep the tray at its natural
+            // height and clip it inside a window whose height is the interpolated
+            // tray progress. Its tiles/chips are therefore laid out at full size
+            // every frame and simply uncovered from the bottom of the shell.
             integratedPlusTray
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(height: isPlusExpanded ? Self.trayHeight : 0, alignment: .bottom)
+                .frame(height: Self.trayHeight * tray, alignment: .bottom)
                 .clipped()
+                .opacity(tray)
                 .allowsHitTesting(isPlusExpanded)
                 .accessibilityHidden(!isPlusExpanded)
 
@@ -122,7 +124,7 @@ public struct ComposerIslandView: View {
                 .accessibilityHidden(!isVoiceSessionActive)
 
             // Attachment Thumbnail Preview Strip
-            if !chat.attachments.isEmpty {
+            if !store.chat.attachments.isEmpty {
                 attachmentStrip
             }
 
@@ -130,15 +132,33 @@ public struct ComposerIslandView: View {
             // recording, so the UIKit long-press recognizer on the mic keeps
             // receiving move/end events even after the voice row appears on top.
             // This is what makes release-to-send and slide-up cancel reliable.
-            inputRow
+            inputRow(expanded: expanded, tray: tray)
         }
         .uusayGlassRect(cornerRadius: Self.shellRadius, interactive: false)
-        .padding(.horizontal, showsExpandedControls ? UUSAYSpacing.sm : UUSAYSpacing.xxl)
+        .padding(
+            .horizontal,
+            UUSAYSpacing.xxl + (UUSAYSpacing.sm - UUSAYSpacing.xxl) * expanded
+        )
         .padding(.top, UUSAYSpacing.xxs)
         .padding(.bottom, UUSAYSpacing.xs)
+    }
+
+    public var body: some View {
+        // Animate one explicit pair of progress values instead of letting the
+        // layout system discover a dozen independent frame changes inside the
+        // island. SwiftUI interpolates these two numbers every display frame and
+        // calls `islandBody` with the intermediate values, so the shell height,
+        // tray window, input row, chip slot and + rotation are all driven by the
+        // exact same clock — no leaf view can drift, compress or escape the shell.
+        ComposerShell(
+            expandedProgress: showsExpandedControls ? 1 : 0,
+            trayProgress: isPlusExpanded ? 1 : 0
+        ) { expanded, tray in
+            islandBody(expanded: Self.clamp(expanded), tray: Self.clamp(tray))
+        }
         .animation(Self.contentSpring, value: showsExpandedControls)
         .animation(Self.contentSpring, value: isPlusExpanded)
-        .animation(Self.contentSpring, value: chat.attachments.count)
+        .animation(Self.contentSpring, value: store.chat.attachments.count)
         .animation(Self.contentSpring, value: isVoiceSessionActive)
         .onChange(of: isInputFocused) { _, focused in
             // Focusing the field folds the attachment tray away; the tray and
@@ -278,13 +298,13 @@ public struct ComposerIslandView: View {
 
     // MARK: - Single Permanent Input Row (Normal ↔ Voice)
 
-    private var inputRow: some View {
+    private func inputRow(expanded: CGFloat, tray: CGFloat) -> some View {
         ZStack(alignment: .trailing) {
             // Keep the normal row fully interactive underneath while recording:
             // disabling hit testing here would cancel the in-flight UIKit gesture
             // on the mic the moment voice UI appears. The voice row on top wins
             // new touches, while the active mic gesture keeps receiving move/end.
-            normalInputRow
+            normalInputRow(expanded: expanded, tray: tray)
                 .opacity(isVoiceSessionActive ? 0 : 1)
                 .accessibilityHidden(isVoiceSessionActive)
             if isVoiceSessionActive {
@@ -297,7 +317,7 @@ public struct ComposerIslandView: View {
 
     @ScaledMetric(relativeTo: .body) private var inputFontSize: CGFloat = 16
 
-    private var normalInputRow: some View {
+    private func normalInputRow(expanded: CGFloat, tray: CGFloat) -> some View {
         @Bindable var chat = store.chat
 
         return HStack(alignment: .bottom, spacing: 0) {
@@ -305,14 +325,10 @@ public struct ComposerIslandView: View {
             Button {
                 togglePlus()
             } label: {
-                // Swap glyphs with the system symbol replacement instead of
-                // animating `rotationEffect`: a rotated transform layer inside the
-                // shell whose height is spring-animating makes SwiftUI double-apply
-                // the row's vertical offset, so the + detaches into the tray.
-                Image(systemName: isPlusExpanded ? "xmark" : "plus")
+                Image(systemName: "plus")
                     .font(.system(size: UUSAYSize.icon16, weight: .medium))
                     .foregroundStyle(.primary)
-                    .contentTransition(.symbolEffect(.replace))
+                    .rotationEffect(.degrees(45 * tray))
                     .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                     .contentShape(Circle())
             }
@@ -337,7 +353,7 @@ public struct ComposerIslandView: View {
                 // Always mounted, revealed by width from the trailing edge. Focus,
                 // typing and the + tray all drive the exact same layout animation,
                 // so the chip grows in place instead of flying in from a corner.
-                permissionChipSlot
+                permissionChipSlot(progress: expanded)
             }
 
             // Voice is never removed by expansion. It yields the trailing slot
@@ -363,20 +379,18 @@ public struct ComposerIslandView: View {
 
     // MARK: - Permission Chip (popover keeps focus & expanded controls stable)
 
-    private var permissionChipSlot: some View {
-        // The slot reserves the final trailing space with the same spring as the
-        // row, but the chip itself is never clipped by the slot edge (clipping
-        // produced a hard green half-capsule cut while growing). It fades/scales
-        // from its own trailing anchor in place, matching the chip already being
-        // present when the focused island rises above the keyboard.
+    private func permissionChipSlot(progress: CGFloat) -> some View {
+        // The slot reserves the final trailing space from the same animated
+        // progress as the shell, and the chip scales/fades from its own trailing
+        // anchor in place — never clipped by a hard vertical slot edge.
         permissionChip
             .fixedSize(horizontal: true, vertical: false)
-            .scaleEffect(showsExpandedControls ? 1 : 0.72, anchor: .trailing)
-            .opacity(showsExpandedControls ? 1 : 0)
-            .frame(width: showsExpandedControls ? permissionChipWidth : 0, alignment: .trailing)
+            .scaleEffect(0.72 + 0.28 * progress, anchor: .trailing)
+            .opacity(progress)
+            .frame(width: permissionChipWidth * progress, alignment: .trailing)
             .allowsHitTesting(showsExpandedControls)
             .accessibilityHidden(!showsExpandedControls)
-            .padding(.trailing, showsExpandedControls ? UUSAYSpacing.xxs : 0)
+            .padding(.trailing, UUSAYSpacing.xxs * progress)
     }
 
     private var permissionChip: some View {
@@ -1333,5 +1347,29 @@ private struct HostFileQuickAttachSheet: View {
             errorMessage = error.localizedDescription
             entries = []
         }
+    }
+}
+
+// MARK: - Animatable two-axis shell progress
+
+/// Interpolates the shell's horizontal expansion and tray reveal as one pair.
+/// Body is re-evaluated each frame with intermediate progress values, so every
+/// geometric dependency inside the island stays locked to the same animation
+/// clock instead of SwiftUI animating individual leaf frames independently.
+private struct ComposerShell<Content: View>: View, Animatable {
+    var expandedProgress: CGFloat
+    var trayProgress: CGFloat
+    let content: (_ expanded: CGFloat, _ tray: CGFloat) -> Content
+
+    nonisolated var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(expandedProgress, trayProgress) }
+        set {
+            expandedProgress = newValue.first
+            trayProgress = newValue.second
+        }
+    }
+
+    var body: some View {
+        content(expandedProgress, trayProgress)
     }
 }
