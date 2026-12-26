@@ -69,6 +69,8 @@ final class ComposerAnimationTests: XCTestCase {
         XCTAssertTrue(topButton.waitForExistence(timeout: 15), "top bar should exist")
         sleep(1)
         let idleMidY = topButton.frame.midY
+        XCTAssertGreaterThan(idleMidY, 75, "top bar must sit below the status bar")
+        XCTAssertLessThan(idleMidY, 115, "top bar must not be double-inset")
 
         let input = inputField(in: app)
         XCTAssertTrue(input.waitForExistence(timeout: 5), "composer input should exist")

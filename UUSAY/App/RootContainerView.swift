@@ -104,6 +104,10 @@ public struct RootContainerView: View {
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
                 .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
+                // Keep the chat workspace on a fixed full-screen canvas while the
+                // keyboard is up; ChatScreen lifts only the composer itself, so the
+                // top bar and message canvas never inherit a moving safe area.
+                .ignoresSafeArea(.keyboard, edges: store.activeTab == .chat ? .bottom : [])
                 .overlay {
                     if progress > 0.01 {
                         Color.clear
