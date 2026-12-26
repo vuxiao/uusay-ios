@@ -38,6 +38,11 @@ final class ComposerAnimationTests: XCTestCase {
         XCTAssertTrue(keyboard.waitForExistence(timeout: 8), "software keyboard should be visible")
         sleep(1)
 
+        let topButton = app.buttons["打开侧边栏"]
+        XCTAssertTrue(topButton.waitForExistence(timeout: 5), "top bar should exist")
+        let keyboardTopY = topButton.frame.midY
+        XCTAssertGreaterThan(keyboardTopY, 75, "top bar must stay below the status bar with keyboard visible")
+
         let plus = plusButton(in: app)
         XCTAssertTrue(plus.waitForExistence(timeout: 5), "plus button should exist")
         plus.tap()
@@ -45,6 +50,12 @@ final class ComposerAnimationTests: XCTestCase {
         attachScreenshot("keyboard-plus-expanded")
         sleep(1)
         XCTAssertEqual(plus.label, "收起功能面板")
+        let expandedTopY = topButton.frame.midY
+        XCTAssertLessThanOrEqual(
+            abs(expandedTopY - keyboardTopY),
+            1.5,
+            "top bar must stay fixed when the + tray expands (before=\(keyboardTopY), after=\(expandedTopY))"
+        )
 
         plus.tap()
         usleep(300_000)

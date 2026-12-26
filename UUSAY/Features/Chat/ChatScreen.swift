@@ -31,7 +31,16 @@ public struct ChatScreen: View {
     public init() {}
 
     public var body: some View {
-        chatContent(chat: store.chat)
+        // Pin the chat canvas to the exact screen bounds. When the + tray grows
+        // the bottom safeAreaBar's content can become taller than the keyboard-
+        // reduced area; without a fixed top-aligned frame SwiftUI re-centers the
+        // whole ZStack and drags the floating top bar into the status bar.
+        GeometryReader { geo in
+            chatContent(chat: store.chat)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+        }
+            .ignoresSafeArea(.container, edges: .top)
+            .ignoresSafeArea(.keyboard)
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showSessionFilesSheet) {
                 NavigationStack {
@@ -140,11 +149,8 @@ public struct ChatScreen: View {
         // bottom edge made iOS 26/27 push the top safeAreaBar upward by the
         // status-bar inset as soon as the keyboard appeared; the composer still
         // lifts itself explicitly via keyboardLift below.
-        .ignoresSafeArea(.keyboard)
-        // Lay the chat out on the full physical canvas and pin the top bar with
-        // the stable window inset above; SwiftUI's own top safe area changes
-        // when the keyboard appears and would otherwise lift the bar.
-        .ignoresSafeArea(.container, edges: .top)
+        // The outer GeometryReader owns the full-screen, keyboard-ignored canvas;
+        // this subtree only anchors its top bar to the stable window inset.
         .background(WindowTopInsetProbe { top in
             windowTopInset = max(windowTopInset, top)
         })
