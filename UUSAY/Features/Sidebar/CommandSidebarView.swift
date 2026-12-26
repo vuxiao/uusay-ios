@@ -165,102 +165,16 @@ public struct CommandSidebarView: View {
             .scrollIndicators(.hidden)
             .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectStyle(.soft, for: .bottom)
-            .contentMargins(.top, 108, for: .scrollContent)
-            .contentMargins(.bottom, 96, for: .scrollContent)
+            .contentMargins(.top, 8, for: .scrollContent)
+            .contentMargins(.bottom, 12, for: .scrollContent)
             .refreshable {
                 await store.refreshAll()
             }
-
-            // Top Progressive Blur + Header (Brand Mark + Title + Search Orb)
-            VStack {
-                ZStack(alignment: .top) {
-                    ProgressiveEdgeBlur(edge: .top, height: 112)
-                        .ignoresSafeArea(edges: .top)
-
-                    HStack(spacing: 10) {
-                        UUSAYPrismMark(size: 26, accent: store.prefs.accentTheme.color)
-                        Text("UUSAY")
-                            .font(.title3.weight(.bold))
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Button {
-                            HapticsEngine.button(store.prefs, style: .light)
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
-                                store.isSidebarSearchActive = true
-                            }
-                        } label: {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(.primary)
-                                .frame(width: 40, height: 40)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .uusayGlassCircle(interactive: true)
-                        .accessibilityLabel("搜索对话与工作区")
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 56)
-                }
-                Spacer()
+            .safeAreaInset(edge: .top, spacing: 0) {
+                sidebarHeader
             }
-            .allowsHitTesting(true)
-
-            // Bottom Progressive Blur + Floating Liquid Glass Dock ([ 新建对话 Capsule | Avatar -> Settings Direct ])
-            VStack(spacing: 0) {
-                ZStack(alignment: .bottom) {
-                    ProgressiveEdgeBlur(edge: .bottom, height: 112)
-                        .ignoresSafeArea(edges: .bottom)
-
-                    GlassEffectContainer(spacing: 10) {
-                        HStack(spacing: 10) {
-                            Button {
-                                store.startNewChat()
-                            } label: {
-                                HStack(spacing: 7) {
-                                    Image(systemName: "square.and.pencil")
-                                        .font(.system(size: 15, weight: .semibold))
-                                    Text("新建对话")
-                                        .font(.subheadline.weight(.semibold))
-                                }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 18)
-                                .frame(height: 44)
-                                .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .uusayGlassCapsule(interactive: true, tint: store.prefs.accentTheme.color)
-                            .accessibilityLabel("新建对话")
-
-                            Spacer()
-
-                            // Avatar Orb taps straight into Settings (zero extra popover menu!)
-                            Button {
-                                HapticsEngine.button(store.prefs, style: .light)
-                                store.showSettingsSheet = true
-                            } label: {
-                                ZStack(alignment: .bottomTrailing) {
-                                    UUSAYPrismMark(size: 34, accent: store.prefs.accentTheme.color)
-                                    Circle()
-                                        .fill(store.isOffline ? Color.orange : Color.green)
-                                        .frame(width: 9, height: 9)
-                                        .overlay(
-                                            Circle()
-                                                .strokeBorder(UUSAYTheme.surfaceBackground(scheme), lineWidth: 1.5)
-                                        )
-                                }
-                                .frame(width: 44, height: 44)
-                                .contentShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .uusayGlassCircle(interactive: true)
-                            .accessibilityLabel("打开设置")
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 34)
-                    }
-                }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                sidebarDock
             }
         }
         .confirmationDialog(
@@ -297,6 +211,89 @@ public struct CommandSidebarView: View {
                 }
                 renameTarget = nil
             }
+        }
+    }
+
+    // MARK: - Sidebar Chrome (native safe-area insets, no bespoke blur sheets)
+
+    private var sidebarHeader: some View {
+        HStack(spacing: 10) {
+            UUSAYPrismMark(size: 26, accent: store.prefs.accentTheme.color)
+            Text("UUSAY")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.primary)
+            Spacer()
+            Button {
+                HapticsEngine.button(store.prefs, style: .light)
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                    store.isSidebarSearchActive = true
+                }
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .frame(minWidth: 44, minHeight: 44)
+            .uusayGlassCircle(interactive: true)
+            .accessibilityLabel("搜索对话与工作区")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+    }
+
+    private var sidebarDock: some View {
+        // [ 新建对话 Capsule | Avatar -> Settings Direct ]
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    store.startNewChat()
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text("新建对话")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .frame(height: 44)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .uusayGlassCapsule(interactive: true, tint: store.prefs.accentTheme.color)
+                .accessibilityLabel("新建对话")
+
+                Spacer()
+
+                // Avatar Orb taps straight into Settings (zero extra popover menu!)
+                Button {
+                    HapticsEngine.button(store.prefs, style: .light)
+                    store.showSettingsSheet = true
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        UUSAYPrismMark(size: 34, accent: store.prefs.accentTheme.color)
+                        Circle()
+                            .fill(store.isOffline ? Color.orange : Color.green)
+                            .frame(width: 9, height: 9)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(UUSAYTheme.surfaceBackground(scheme), lineWidth: 1.5)
+                            )
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .uusayGlassCircle(interactive: true)
+                .accessibilityLabel("打开设置")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 6)
         }
     }
 

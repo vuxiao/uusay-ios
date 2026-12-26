@@ -79,7 +79,6 @@ public struct CodeEditorView: View {
                             .scrollContentBackground(.hidden)
                     }
                 }
-                .padding(.top, 58)
 
                 Rectangle()
                     .fill(UUSAYTheme.hairline(scheme))
@@ -109,11 +108,8 @@ public struct CodeEditorView: View {
                 .padding(.vertical, 9)
                 .background(UUSAYTheme.surfaceBackground(scheme))
             }
-
-            ProgressiveEdgeBlur(edge: .top, height: 108)
-                .ignoresSafeArea(edges: .top)
-
-            UUSAYUnifiedHeaderBar(title: isDirty ? "\(fileName) •" : fileName, leadingMode: .back) {
+            .safeAreaInset(edge: .top, spacing: 0) {
+                UUSAYUnifiedHeaderBar(title: isDirty ? "\(fileName) •" : fileName, leadingMode: .back) {
                 HStack(spacing: 4) {
                     if let exportURL {
                         ShareLink(item: exportURL) {
@@ -173,6 +169,7 @@ public struct CodeEditorView: View {
                 }
                 .padding(.horizontal, 4)
                 .uusayGlassCapsule(interactive: true)
+                }
             }
         }
         .toolbar(.hidden, for: .navigationBar)

@@ -7,6 +7,7 @@ public struct ChatScreen: View {
     @FocusState private var isInputFocused: Bool
     @State private var keyboard = KeyboardObserver()
     @State private var composerHeight: CGFloat = 68
+    @State private var isPlusExpanded = false
     @State private var showSessionFilesSheet = false
     @State private var showRenameAlert = false
     @State private var renameText = ""
@@ -17,7 +18,6 @@ public struct ChatScreen: View {
 
     public var body: some View {
         let chat = store.chat
-        let bottomMargin = max(0, keyboard.height) + composerHeight + 22
 
         ZStack(alignment: .top) {
             UUSAYTheme.surfaceBackground(scheme)
@@ -31,14 +31,15 @@ public struct ChatScreen: View {
             )
             .ignoresSafeArea(edges: .top)
 
-            // Edge-to-Edge ScrollView flowing directly behind the translucent iOS 26 Liquid Glass keyboard!
+            // Native iOS 26 scroll-edge treatment: one full-bleed ScrollView, top bar & composer
+            // are real safe-area insets so keyboard, home indicator and scroll insets are all
+            // driven by the system (no hand-rolled keyboard height math, no dual blur sheets).
             ScrollViewReader { proxy in
                 ScrollView {
                     if chat.messages.isEmpty {
                         emptyWelcomeView
-                            .frame(minHeight: 420)
                             .frame(maxWidth: .infinity)
-                            .padding(.top, 96)
+                            .containerRelativeFrame(.vertical)
                     } else {
                         LazyVStack(alignment: .leading, spacing: 18) {
                             ForEach(chat.messages) { msg in
@@ -51,7 +52,9 @@ public struct ChatScreen: View {
                                     },
                                     onEditUserMessage: {
                                         HapticsEngine.button(store.prefs, style: .light)
-                                        store.chat.beginEditing(messageId: msg.id)
+                                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                            store.chat.beginEditing(messageId: msg.id)
+                                        }
                                         isInputFocused = true
                                     },
                                     onQuoteText: { selected in
@@ -91,10 +94,22 @@ public struct ChatScreen: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .scrollEdgeEffectStyle(.soft, for: .top)
-                .contentMargins(.top, 64, for: .scrollContent)
-                .contentMargins(.bottom, bottomMargin, for: .scrollContent)
-                .ignoresSafeArea(.all)
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
+                .contentMargins(.top, 8, for: .scrollContent)
+                .contentMargins(.bottom, 10, for: .scrollContent)
+                .ignoresSafeArea(.container, edges: .top)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    floatingTopBar
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    bottomChrome(proxy: proxy)
+                }
                 .onTapGesture {
+                    if isPlusExpanded {
+                        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                            isPlusExpanded = false
+                        }
+                    }
                     isInputFocused = false
                 }
                 .onChange(of: chat.messages.count) { _, _ in
@@ -116,56 +131,10 @@ public struct ChatScreen: View {
                         }
                     }
                 }
-
-                // Bottom Floating Chrome riding effortlessly with the keyboard
-                VStack(spacing: 8) {
-                    Spacer(minLength: 0)
-
-                    // Centered Scroll-to-Bottom Orb ABOVE composer (zero overlap!)
-                    if chat.isUserScrolledUp && !chat.messages.isEmpty {
-                        Button {
-                            store.chat.isUserScrolledUp = false
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                                proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                            }
-                        } label: {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .frame(width: 38, height: 38)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .uusayGlassCircle(interactive: true)
-                        .transition(.scale(scale: 0.82).combined(with: .opacity))
-                    }
-
-                    ComposerIslandView(isInputFocused: $isInputFocused)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-                            if newHeight > 32 && abs(newHeight - composerHeight) > 1 {
-                                composerHeight = newHeight
-                            }
-                        }
-                }
-                .background(alignment: .bottom) {
-                    // Fade out bottom blur/aura when keyboard is open so messages refract directly behind the Liquid Glass keyboard!
-                    ZStack(alignment: .bottom) {
-                        ProgressiveEdgeBlur(edge: .bottom, height: 96)
-                        BottomPermissionAura(mode: store.autonomyMode, rootTakeover: store.rootTakeoverActive)
-                    }
-                    .ignoresSafeArea(edges: .bottom)
-                    .opacity(keyboard.isVisible ? 0 : 1)
-                    .animation(.easeOut(duration: 0.22), value: keyboard.isVisible)
-                    .allowsHitTesting(false)
+                .onChange(of: chat.sessionId) { _, _ in
+                    if isPlusExpanded { isPlusExpanded = false }
                 }
             }
-
-            // Top Seamless Progressive Optical Blur + Floating Liquid Glass Header
-            ProgressiveEdgeBlur(edge: .top, height: 112)
-                .ignoresSafeArea(edges: .top)
-
-            floatingTopBar
         }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showSessionFilesSheet) {
@@ -225,6 +194,47 @@ public struct ChatScreen: View {
         }
     }
 
+    // MARK: - Bottom Safe-Area Inset Chrome (scroll orb + single-shell composer)
+
+    private func bottomChrome(proxy: ScrollViewProxy) -> some View {
+        VStack(spacing: 8) {
+            // Centered Scroll-to-Bottom Orb ABOVE composer (zero overlap!)
+            if store.chat.isUserScrolledUp && !store.chat.messages.isEmpty {
+                Button {
+                    store.chat.isUserScrolledUp = false
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                        proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                    }
+                } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 38, height: 38)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .frame(minWidth: 44, minHeight: 44)
+                .uusayGlassCircle(interactive: true)
+                .transition(.scale(scale: 0.82).combined(with: .opacity))
+            }
+
+            ComposerIslandView(isInputFocused: $isInputFocused, isPlusExpanded: $isPlusExpanded)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                    if newHeight > 32 && abs(newHeight - composerHeight) > 1 {
+                        composerHeight = newHeight
+                    }
+                }
+        }
+        .onChange(of: composerHeight) { _, _ in
+            // Keep the conversation glued to the rising input island while the tray / input
+            // grows or shrinks, using the same spring as the reveal.
+            guard !store.chat.isUserScrolledUp, !store.chat.messages.isEmpty else { return }
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+            }
+        }
+    }
+
     // MARK: - Floating Liquid Glass Top Bar (Unified Native Menu!)
 
     private var floatingTopBar: some View {
@@ -234,6 +244,11 @@ public struct ChatScreen: View {
             HStack(spacing: 10) {
                 // Left: Sidebar Orb (=) with subtle status dot
                 Button {
+                    if isPlusExpanded {
+                        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                            isPlusExpanded = false
+                        }
+                    }
                     isInputFocused = false
                     HapticsEngine.sidebar(store.prefs)
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
@@ -279,19 +294,6 @@ public struct ChatScreen: View {
                                         systemImage: isSelected ? "checkmark" : "cpu"
                                     )
                                 }
-                            }
-                        }
-                    }
-
-                    Section("权限档位") {
-                        ForEach(AutonomyMode.allCases) { mode in
-                            Button {
-                                Task { await store.setAutonomyMode(mode) }
-                            } label: {
-                                Label(
-                                    mode.title,
-                                    systemImage: store.autonomyMode == mode ? "checkmark" : mode.symbolName
-                                )
                             }
                         }
                     }
@@ -355,6 +357,7 @@ public struct ChatScreen: View {
                 HStack(spacing: 2) {
                     Button {
                         isInputFocused = false
+                        if isPlusExpanded { isPlusExpanded = false }
                         store.startNewChat()
                     } label: {
                         Image(systemName: "square.and.pencil")
@@ -417,7 +420,7 @@ public struct ChatScreen: View {
             }
             .padding(.horizontal, 14)
             .padding(.top, 4)
-            .padding(.bottom, 6)
+            .padding(.bottom, 8)
         }
     }
 
@@ -449,6 +452,6 @@ public struct ChatScreen: View {
             }
             Spacer()
         }
-        .padding(.bottom, 64)
+        .padding(.bottom, 24)
     }
 }

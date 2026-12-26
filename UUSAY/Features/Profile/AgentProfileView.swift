@@ -206,7 +206,7 @@ public struct MemoryEditorView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
-                .padding(.top, 64)
+                .padding(.top, 8)
 
                 if loading {
                     Spacer()
@@ -229,21 +229,21 @@ public struct MemoryEditorView: View {
                         .padding(.bottom, 16)
                 }
             }
-
-            ProgressiveEdgeBlur(edge: .top, height: 112).ignoresSafeArea(edges: .top)
-            UUSAYUnifiedHeaderBar(title: "记忆与人设", leadingMode: .back) {
-                Button {
-                    Task { await save() }
-                } label: {
-                    Text("保存")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 14)
-                        .frame(height: 40)
-                        .contentShape(Capsule())
+            .safeAreaInset(edge: .top, spacing: 0) {
+                UUSAYUnifiedHeaderBar(title: "记忆与人设", leadingMode: .back) {
+                    Button {
+                        Task { await save() }
+                    } label: {
+                        Text("保存")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 14)
+                            .frame(height: 40)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .uusayGlassCapsule(interactive: true)
                 }
-                .buttonStyle(.plain)
-                .uusayGlassCapsule(interactive: true)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -348,22 +348,22 @@ public struct SkillsListView: View {
                     TextEditor(text: $editingContent)
                         .font(.system(.body, design: .monospaced))
                         .padding(14)
-                        .padding(.top, 56)
                         .scrollContentBackground(.hidden)
-                    ProgressiveEdgeBlur(edge: .top, height: 108).ignoresSafeArea(edges: .top)
-                    UUSAYUnifiedHeaderBar(title: editingSkill ?? "技能", leadingMode: .close) {
-                        Button {
-                            Task { await saveEditingSkill() }
-                        } label: {
-                            Text("保存")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 14)
-                                .frame(height: 40)
+                        .safeAreaInset(edge: .top, spacing: 0) {
+                            UUSAYUnifiedHeaderBar(title: editingSkill ?? "技能", leadingMode: .close) {
+                                Button {
+                                    Task { await saveEditingSkill() }
+                                } label: {
+                                    Text("保存")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .padding(.horizontal, 14)
+                                        .frame(height: 40)
+                                }
+                                .buttonStyle(.plain)
+                                .uusayGlassCapsule(interactive: true)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .uusayGlassCapsule(interactive: true)
-                    }
                 }
                 .toolbar(.hidden, for: .navigationBar)
             }

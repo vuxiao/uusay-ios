@@ -9,13 +9,20 @@ private struct LightboxTarget: Identifiable {
     let name: String
 }
 
+/// 单壳输入岛：
+/// - 全状态只有一个 Liquid Glass 外壳（圆角 28、水平边距 12、输入行 48pt 固定高），
+///   不再随聚焦/展开/语音切换几何，消除“从底部扯上来”的重排感；
+/// - `+` 附件面板常驻在壳内，用高度 0 ↔ 实测自然高度 + 底部对齐裁切，从输入行上沿向上揭开；
+/// - 拍照/照片录音走同一行内容替换，外壳与胶囊一字不动，语音不再是另一套胶囊；
+/// - 全部动画只由 `withAnimation` 驱动（再无 `.animation(value:)` 叠加）。
 public struct ComposerIslandView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
     @FocusState.Binding var isInputFocused: Bool
+    @Binding var isPlusExpanded: Bool
 
     @Namespace private var glassNS
-    @State private var isPlusExpanded = false
+    @State private var trayHeight: CGFloat = 0
     @State private var showCamera = false
     @State private var showScanner = false
     @State private var showFileImporter = false
@@ -28,16 +35,17 @@ public struct ComposerIslandView: View {
     @State private var holdDetectTask: Task<Void, Never>?
     @State private var didTriggerHold = false
 
-    public init(isInputFocused: FocusState<Bool>.Binding) {
+    public init(isInputFocused: FocusState<Bool>.Binding, isPlusExpanded: Binding<Bool>) {
         self._isInputFocused = isInputFocused
+        self._isPlusExpanded = isPlusExpanded
     }
 
-    private var isExpanded: Bool {
-        isInputFocused
-            || isPlusExpanded
-            || store.chat.isEditing
-            || !store.chat.inputText.isEmpty
-            || !store.chat.attachments.isEmpty
+    private static var revealSpring: Animation { .spring(response: 0.38, dampingFraction: 0.86) }
+    private static var contentSpring: Animation { .spring(response: 0.34, dampingFraction: 0.86) }
+    private static let shellRadius: CGFloat = 28
+
+    private var shellShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: Self.shellRadius, style: .continuous)
     }
 
     private var permColor: Color {
@@ -51,101 +59,36 @@ public struct ComposerIslandView: View {
     public var body: some View {
         @Bindable var chat = store.chat
 
-        GlassEffectContainer(spacing: 8) {
-            if store.voice.isRecording {
-                voiceRecordingBar
-                    .glassEffectID("composer-shell", in: glassNS)
-                    .padding(.horizontal, 12)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else {
-                // Single persistent TextField NEVER unmounted between collapsed & expanded states!
-                VStack(alignment: .leading, spacing: 0) {
-                    // Integrated Doubao-style Edit Banner
-                    if chat.isEditing {
-                        editBanner
-                            .transition(.opacity.combined(with: .move(edge: .top)))
-                    }
-
-                    // Integrated Expanding `+` Tray (ONE seamless Liquid Glass container — zero detached sheet!)
-                    if isPlusExpanded {
-                        integratedPlusTray
-                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
-                    }
-
-                    // Attachment Thumbnail Preview Strip
-                    if !chat.attachments.isEmpty {
-                        attachmentStrip
-                            .padding(.top, 8)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    }
-
-                    // Permanent Live Input Row
-                    HStack(alignment: .center, spacing: 4) {
-                        if !isExpanded {
-                            Button {
-                                togglePlus()
-                            } label: {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 18, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 40, height: 40)
-                                    .contentShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("展开附件与快捷功能")
-                        }
-
-                        TextField(
-                            chat.isEditing
-                                ? "修改你的消息..."
-                                : (chat.isStreaming ? "补充指令..." : "发消息或按住说话"),
-                            text: $chat.inputText,
-                            axis: .vertical
-                        )
-                        .lineLimit(isExpanded ? 1...6 : 1...1)
-                        .font(.system(size: 16 * store.prefs.textScale))
-                        .focused($isInputFocused)
-                        .submitLabel(.return)
-                        .padding(.horizontal, isExpanded ? 12 : 2)
-                        .padding(.top, isExpanded ? (chat.attachments.isEmpty && !chat.isEditing && !isPlusExpanded ? 10 : 6) : 0)
-                        .padding(.bottom, isExpanded ? 4 : 0)
-                        .frame(minHeight: 40)
-
-                        if !isExpanded {
-                            if chat.isStreaming {
-                                stopOrbButton(compact: true)
-                            } else {
-                                micControlButton(compact: true)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, isExpanded ? 2 : 6)
-                    .padding(.vertical, isExpanded ? 0 : 4)
-
-                    // Expanded Bottom Toolbar Row
-                    if isExpanded {
-                        expandedToolbarRow
-                            .padding(.horizontal, 6)
-                            .padding(.bottom, 6)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    }
+        GlassEffectContainer(spacing: 10) {
+            VStack(alignment: .leading, spacing: 0) {
+                // Integrated Doubao-style Edit Banner
+                if chat.isEditing {
+                    editBanner
                 }
-                .background(
-                    RoundedRectangle(cornerRadius: isExpanded ? UUSAYTheme.islandOuterRadius : 25, style: .continuous)
-                        .fill(scheme == .dark ? Color(white: 0.08).opacity(0.28) : Color.white.opacity(0.22))
-                )
-                .uusayGlassRect(cornerRadius: isExpanded ? UUSAYTheme.islandOuterRadius : 25, interactive: false)
-                .glassEffectID("composer-shell", in: glassNS)
-                // Shorter, cleaner resting capsule that smoothly widens when focused/expanded!
-                .padding(.horizontal, isExpanded ? 12 : 34)
+
+                // Height-revealed `+` tray: always in the hierarchy so its natural height is measured,
+                // clipped to 0 when collapsed and unveiled upward from the input row's top edge when expanded.
+                plusTrayReveal
+
+                // Attachment Thumbnail Preview Strip
+                if !chat.attachments.isEmpty {
+                    attachmentStrip
+                        .padding(.top, 8)
+                }
+
+                // The single permanent input row: normal ↔ voice recording stays inside this same row.
+                inputRow
             }
+            .animation(Self.contentSpring, value: chat.attachments.count)
+            .animation(Self.contentSpring, value: chat.isEditing)
+            .animation(.easeInOut(duration: 0.16), value: store.voice.isRecording)
+            .clipShape(shellShape)
+            .uusayGlassRect(cornerRadius: Self.shellRadius, interactive: false)
+            .glassEffectID("composer-shell", in: glassNS)
         }
+        .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 6)
-        .animation(.spring(response: 0.34, dampingFraction: 0.85), value: isExpanded)
-        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: isPlusExpanded)
-        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: store.voice.isRecording)
-        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: store.chat.isEditing)
         .onChange(of: photoItems) { _, newItems in
             guard !newItems.isEmpty else { return }
             Task { await loadPhotos(newItems) }
@@ -210,7 +153,9 @@ public struct ComposerIslandView: View {
             Spacer()
             Button {
                 HapticsEngine.button(store.prefs, style: .light)
-                store.chat.cancelEditing()
+                withAnimation(Self.contentSpring) {
+                    store.chat.cancelEditing()
+                }
                 isInputFocused = false
             } label: {
                 Image(systemName: "xmark")
@@ -227,17 +172,131 @@ public struct ComposerIslandView: View {
         .padding(.bottom, 2)
     }
 
-    // MARK: - Integrated Expanding `+` Tray (Zero Detached Sheet!)
+    // MARK: - Single Permanent Input Row (Normal ↔ Voice)
+
+    @ViewBuilder
+    private var inputRow: some View {
+        if store.voice.isRecording {
+            voiceRecordingRow
+        } else {
+            normalInputRow
+        }
+    }
+
+    private var normalInputRow: some View {
+        @Bindable var chat = store.chat
+
+        return HStack(alignment: .bottom, spacing: 2) {
+            // `+` is always resident in the row — never migrates to another toolbar.
+            Button {
+                togglePlus()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .rotationEffect(.degrees(isPlusExpanded ? 45 : 0))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isPlusExpanded ? "收起功能面板" : "展开附件与快捷功能")
+
+            TextField(
+                chat.isEditing
+                    ? "修改你的消息..."
+                    : (chat.isStreaming ? "补充指令..." : "发消息或按住说话"),
+                text: $chat.inputText,
+                axis: .vertical
+            )
+            .lineLimit(1...6)
+            .font(.system(size: 16 * store.prefs.textScale))
+            .focused($isInputFocused)
+            .submitLabel(.return)
+            .padding(.vertical, 9)
+            .frame(minHeight: 40)
+
+            if !chat.isEditing {
+                permissionChip
+                micControlButton
+            }
+
+            if chat.isEditing {
+                confirmEditOrbButton
+            } else if chat.isStreaming && !canSend {
+                stopOrbButton
+            } else {
+                sendOrbButton(enabled: canSend)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - Permission Chip (single source of truth for autonomy mode)
+
+    private var permissionChip: some View {
+        Menu {
+            ForEach(AutonomyMode.allCases) { mode in
+                Button {
+                    Task { await store.setAutonomyMode(mode) }
+                } label: {
+                    Label(
+                        "\(mode.title) — \(mode.subtitle)",
+                        systemImage: store.autonomyMode == mode ? "checkmark" : mode.symbolName
+                    )
+                }
+            }
+            Divider()
+            Toggle(isOn: Binding(
+                get: { store.prefs.teamCollaborationEnabled },
+                set: { store.prefs.teamCollaborationEnabled = $0 }
+            )) {
+                Label("多代理协作模式", systemImage: "person.2")
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: store.rootTakeoverActive ? "flame.fill" : store.autonomyMode.symbolName)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(store.rootTakeoverActive ? "接管" : store.autonomyMode.shortTitle)
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(permColor)
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(Capsule().fill(permColor.opacity(0.12)))
+            .frame(height: 40, alignment: .center)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("切换权限模式")
+    }
+
+    // MARK: - Height-Revealed `+` Tray (inside the very same shell)
+
+    private var plusTrayReveal: some View {
+        integratedPlusTray
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                if newHeight > 1, abs(newHeight - trayHeight) > 0.5 {
+                    trayHeight = newHeight
+                }
+            }
+            .frame(height: isPlusExpanded ? trayHeight : 0, alignment: .bottom)
+            .clipped()
+            .opacity(isPlusExpanded ? 1 : 0)
+            .allowsHitTesting(isPlusExpanded)
+            .accessibilityHidden(!isPlusExpanded)
+    }
 
     private var integratedPlusTray: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 trayTile("照片", symbol: "photo.on.rectangle") {
-                    isPlusExpanded = false
+                    closePlus()
                     showInlinePhotosPicker = true
                 }
                 trayTile("拍照", symbol: "camera") {
-                    isPlusExpanded = false
+                    closePlus()
                     isInputFocused = false
                     if UIImagePickerController.isSourceTypeAvailable(.camera) {
                         showCamera = true
@@ -246,7 +305,7 @@ public struct ComposerIslandView: View {
                     }
                 }
                 trayTile("文件", symbol: "paperclip") {
-                    isPlusExpanded = false
+                    closePlus()
                     showFileImporter = true
                 }
             }
@@ -254,7 +313,7 @@ public struct ComposerIslandView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     trayPill("扫描文档", symbol: "doc.viewfinder") {
-                        isPlusExpanded = false
+                        closePlus()
                         isInputFocused = false
                         if VNDocumentCameraViewController.isSupported {
                             showScanner = true
@@ -263,11 +322,11 @@ public struct ComposerIslandView: View {
                         }
                     }
                     trayPill("主机文件", symbol: "doc.badge.gearshape") {
-                        isPlusExpanded = false
+                        closePlus()
                         showHostFilePicker = true
                     }
                     trayPill("一键体检", symbol: "waveform.path.ecg") {
-                        isPlusExpanded = false
+                        closePlus()
                         store.chat.inputText = "请检查当前主机 5 个核心服务、内存占用与安全校验状态，给我简明结论。"
                         Task { await store.chat.send(store: store) }
                     }
@@ -297,7 +356,7 @@ public struct ComposerIslandView: View {
                 .frame(height: 0.6)
         }
         .padding(.horizontal, 10)
-        .padding(.top, 10)
+        .padding(.top, 12)
     }
 
     private func trayTile(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
@@ -335,91 +394,13 @@ public struct ComposerIslandView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Expanded Bottom Toolbar Row
-
-    private var expandedToolbarRow: some View {
-        HStack(spacing: 6) {
-            Button {
-                togglePlus()
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .rotationEffect(.degrees(isPlusExpanded ? 45 : 0))
-                    .frame(width: 36, height: 36)
-                    .background(Circle().fill(UUSAYTheme.subtleFill(scheme)))
-            }
-            .buttonStyle(.plain)
-            .frame(minWidth: 40, minHeight: 40)
-            .accessibilityLabel(isPlusExpanded ? "收起功能面板" : "展开附件与快捷功能")
-
-            // Compact 3-tier Permission Shield Menu (native iOS 26 Liquid Glass dropdown)
-            Menu {
-                ForEach(AutonomyMode.allCases) { mode in
-                    Button {
-                        Task { await store.setAutonomyMode(mode) }
-                    } label: {
-                        Label(
-                            "\(mode.title) — \(mode.subtitle)",
-                            systemImage: store.autonomyMode == mode ? "checkmark" : mode.symbolName
-                        )
-                    }
-                }
-                Divider()
-                Toggle(isOn: Binding(
-                    get: { store.prefs.teamCollaborationEnabled },
-                    set: { store.prefs.teamCollaborationEnabled = $0 }
-                )) {
-                    Label("多代理协作模式", systemImage: "person.2")
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: store.rootTakeoverActive ? "flame.fill" : store.autonomyMode.symbolName)
-                        .font(.system(size: 12, weight: .semibold))
-                    Text(store.rootTakeoverActive ? "接管" : store.autonomyMode.shortTitle)
-                        .font(.caption.weight(.semibold))
-                }
-                .foregroundStyle(permColor)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(permColor.opacity(0.12)))
-                .frame(minHeight: 36)
-                .contentShape(Capsule())
-            }
-            .accessibilityLabel("切换权限模式")
-
-            if store.prefs.teamCollaborationEnabled {
-                Text("协作")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(store.prefs.accentTheme.color)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(store.prefs.accentTheme.color.opacity(0.12)))
-            }
-
-            Spacer(minLength: 4)
-
-            if !store.chat.isEditing {
-                micControlButton(compact: false)
-            }
-
-            if store.chat.isEditing {
-                confirmEditOrbButton
-            } else if store.chat.isStreaming && !canSend {
-                stopOrbButton(compact: false)
-            } else {
-                sendOrbButton(enabled: canSend)
-            }
-        }
-    }
-
     // MARK: - Action Orbs & Dual-Mode Mic (Tap OR Press-and-Hold + Slide-Up Cancel)
 
-    private func micControlButton(compact: Bool) -> some View {
+    private var micControlButton: some View {
         Image(systemName: "mic")
-            .font(.system(size: compact ? 17 : 16, weight: .medium))
-            .foregroundStyle(compact ? .primary : .secondary)
-            .frame(width: compact ? 40 : 36, height: compact ? 40 : 36)
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(.primary)
+            .frame(width: 40, height: 40)
             .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -429,7 +410,7 @@ public struct ComposerIslandView: View {
                                 try? await Task.sleep(for: .milliseconds(260))
                                 guard !Task.isCancelled else { return }
                                 didTriggerHold = true
-                                isPlusExpanded = false
+                                closePlus()
                                 isInputFocused = false
                                 HapticsEngine.voice(store.prefs)
                                 let ok = await store.voice.start(localeIdentifier: store.prefs.voiceLocale, holdMode: true)
@@ -482,7 +463,7 @@ public struct ComposerIslandView: View {
 
     private func sendOrbButton(enabled: Bool) -> some View {
         Button {
-            isPlusExpanded = false
+            closePlus()
             if store.prefs.dismissKeyboardOnSend { isInputFocused = false }
             Task { await store.chat.send(store: store) }
         } label: {
@@ -496,7 +477,7 @@ public struct ComposerIslandView: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .frame(minWidth: 40, minHeight: 40)
+        .frame(width: 40, height: 40)
         .accessibilityLabel(store.chat.isStreaming ? "发送补充指令" : "发送消息")
     }
 
@@ -516,11 +497,11 @@ public struct ComposerIslandView: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .frame(minWidth: 40, minHeight: 40)
+        .frame(width: 40, height: 40)
         .accessibilityLabel("确认修改并重新生成")
     }
 
-    private func stopOrbButton(compact: Bool) -> some View {
+    private var stopOrbButton: some View {
         Button {
             HapticsEngine.warning(store.prefs)
             store.chat.stopStreaming(api: store.api)
@@ -533,50 +514,53 @@ public struct ComposerIslandView: View {
                 .background(Circle().fill(Color.primary))
         }
         .buttonStyle(.plain)
-        .frame(minWidth: compact ? 40 : 40, minHeight: 40)
+        .frame(width: 40, height: 40)
         .accessibilityLabel("停止生成")
     }
 
-    // MARK: - Voice Recording Bar (Tap Dictation OR Hold-to-Speak)
+    // MARK: - Voice Recording Row (same shell, same row, same 48pt height)
 
-    private var voiceRecordingBar: some View {
+    private var voiceRecordingRow: some View {
         let canceling = store.voice.isCancelingHold
         let barColor: Color = canceling ? .red : store.prefs.accentTheme.color
-        return HStack(spacing: 12) {
+        return HStack(spacing: 8) {
             Button {
                 HapticsEngine.voice(store.prefs)
                 store.voice.cancel()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.primary)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 34, height: 34)
                     .background(Circle().fill(UUSAYTheme.subtleFill(scheme)))
             }
             .buttonStyle(.plain)
-            .frame(minWidth: 42, minHeight: 42)
+            .frame(width: 40, height: 40)
             .accessibilityLabel("取消语音")
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 3) {
+            HStack(spacing: 8) {
+                HStack(alignment: .center, spacing: 2.5) {
                     ForEach(Array(store.voice.audioLevels.enumerated()), id: \.offset) { _, lvl in
                         Capsule()
                             .fill(barColor)
                             .frame(width: 3, height: max(5, CGFloat(lvl) * 22))
                             .animation(.easeOut(duration: 0.10), value: lvl)
                     }
-                    Spacer()
                 }
+                .frame(width: 56, alignment: .leading)
+                .clipped()
+
                 Text(
                     canceling
-                        ? "松开手指，取消发送"
+                        ? "松开发送，上滑取消"
                         : (store.voice.transcript.isEmpty
                             ? (store.voice.isHoldMode ? "松开发送，上滑取消..." : "正在聆听...")
                             : store.voice.transcript)
                 )
-                .font(.caption)
+                .font(.system(size: 15 * store.prefs.textScale))
                 .foregroundStyle(canceling ? .red : (store.voice.transcript.isEmpty ? .secondary : .primary))
                 .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Button {
@@ -586,16 +570,16 @@ public struct ComposerIslandView: View {
                 Image(systemName: "checkmark")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 34, height: 34)
                     .background(Circle().fill(barColor))
             }
             .buttonStyle(.plain)
-            .frame(minWidth: 42, minHeight: 42)
+            .frame(width: 40, height: 40)
             .accessibilityLabel("完成语音输入")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .uusayGlassCapsule(interactive: false, tint: canceling ? Color.red.opacity(0.28) : nil)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .frame(minHeight: 48)
     }
 
     // MARK: - Attachment Preview Strip
@@ -653,7 +637,7 @@ public struct ComposerIslandView: View {
                     .padding(.trailing, 4)
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
         }
     }
 
@@ -661,13 +645,20 @@ public struct ComposerIslandView: View {
 
     private func togglePlus() {
         HapticsEngine.button(store.prefs, style: .light)
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+        withAnimation(Self.revealSpring) {
             isPlusExpanded.toggle()
         }
     }
 
+    private func closePlus() {
+        guard isPlusExpanded else { return }
+        withAnimation(Self.revealSpring) {
+            isPlusExpanded = false
+        }
+    }
+
     private func startTapVoice() async {
-        isPlusExpanded = false
+        closePlus()
         isInputFocused = false
         HapticsEngine.voice(store.prefs)
         let ok = await store.voice.start(localeIdentifier: store.prefs.voiceLocale, holdMode: false)

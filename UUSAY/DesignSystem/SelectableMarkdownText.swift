@@ -245,11 +245,28 @@ public struct SelectableTextView: UIViewRepresentable {
         } else {
             targetWidth = max(120, UIScreen.main.bounds.width - 110)
         }
-        let fitted = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
+        // Measure from the SwiftUI-provided attributedText, NOT from uiView:
+        // SwiftUI calls sizeThatFits before updateUIView, so during streaming the UITextView
+        // still holds the previous (shorter) string. Measuring uiView therefore lagged one
+        // update behind and the UITextView clipped the last wrapped line (plus left a blank gap).
+        let measured = Self.measure(attributedText, width: targetWidth)
         if hugContent {
-            return CGSize(width: ceil(min(targetWidth, fitted.width)), height: ceil(fitted.height))
+            return CGSize(width: ceil(min(targetWidth, measured.width)), height: ceil(measured.height))
         }
-        return CGSize(width: targetWidth, height: ceil(fitted.height))
+        return CGSize(width: targetWidth, height: ceil(measured.height))
+    }
+
+    /// TextKit‑faithful measurement of an attributed string at a fixed width.
+    /// Uses the same line-fragment / font-leading options as UITextView so heights match.
+    private static func measure(_ text: NSAttributedString, width: CGFloat) -> CGSize {
+        guard text.length > 0 else { return .zero }
+        let bounds = text.boundingRect(
+            with: CGSize(width: max(1, width), height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        )
+        // +1pt guards against fractional rounding clipping the final line's descenders.
+        return CGSize(width: ceil(bounds.width), height: ceil(bounds.height) + 1)
     }
 
     public final class Coordinator: NSObject, UITextViewDelegate {
@@ -266,7 +283,19 @@ public struct SelectableTextView: UIViewRepresentable {
             editMenuForTextIn range: NSRange,
             suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
-            var customActions: [UIMenuElement] = []
+            // ChatGPT-style first row: [ 拷贝 | 全选 ]. UIKit's suggestedActions for a text
+            // selection never includes "全选", so build the pair explicitly and drop any
+            // duplicate copy / cut entries from the system-suggested actions.
+            let copyAction = UIAction(title: "拷贝", image: UIImage(systemName: "doc.on.doc")) { [weak textView] _ in
+                guard let textView, let tr = textView.selectedTextRange, let selected = textView.text(in: tr) else { return }
+                UIPasteboard.general.string = selected
+            }
+            let selectAllAction = UIAction(title: "全选", image: UIImage(systemName: "selection.pin.in.out")) { [weak textView] _ in
+                textView?.selectAll(nil)
+            }
+            let editRow = UIMenu(options: .displayInline, children: [copyAction, selectAllAction])
+
+            var extraActions: [UIMenuElement] = []
 
             if let swiftRange = Range(range, in: textView.text ?? "") {
                 let selected = String((textView.text ?? "")[swiftRange]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -274,7 +303,7 @@ public struct SelectableTextView: UIViewRepresentable {
                     let quoteAction = UIAction(title: "引用追问", image: UIImage(systemName: "text.quote")) { _ in
                         onQuote(selected)
                     }
-                    customActions.append(quoteAction)
+                    extraActions.append(quoteAction)
                 }
             }
 
@@ -282,13 +311,16 @@ public struct SelectableTextView: UIViewRepresentable {
                 let editAction = UIAction(title: "修改", image: UIImage(systemName: "pencil")) { _ in
                     onEdit()
                 }
-                customActions.append(editAction)
+                extraActions.append(editAction)
             }
 
-            if customActions.isEmpty {
-                return UIMenu(children: suggestedActions)
+            let duplicateTitles: Set<String> = ["拷贝", "复制", "Copy", "全选", "Select All", "剪切", "Cut"]
+            let filteredSuggested = suggestedActions.filter { element in
+                guard let action = element as? UIAction else { return true }
+                return !duplicateTitles.contains(action.title)
             }
-            return UIMenu(children: customActions + suggestedActions)
+
+            return UIMenu(children: [editRow] + extraActions + filteredSuggested)
         }
     }
 }

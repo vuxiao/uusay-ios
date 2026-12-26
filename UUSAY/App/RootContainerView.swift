@@ -135,7 +135,10 @@ public struct RootContainerView: View {
                     )
                 }
             }
-            .ignoresSafeArea()
+            // NOTE: deliberately NO `.ignoresSafeArea()` here. The geometry reader now reports
+            // the real safe-area bounds, and every screen below inherits proper top / bottom /
+            // keyboard safe areas (native Liquid Glass keyboard avoidance, home-indicator
+            // clearance, status-bar clearance) instead of the old hand-computed paddings.
 
             // Full-width Liquid Glass Search Overlay (keeps peeking right workspace completely still!)
             if store.isSidebarSearchActive {
@@ -148,7 +151,7 @@ public struct RootContainerView: View {
             if let toast = store.toast {
                 VStack {
                     ToastBannerView(toast: toast)
-                        .padding(.top, 56)
+                        .padding(.top, 8)
                     Spacer()
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))

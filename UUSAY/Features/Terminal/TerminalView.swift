@@ -6,8 +6,6 @@ public struct TerminalView: View {
 
     public var isWorkspaceRoot: Bool
 
-    @State private var keyboard = KeyboardObserver()
-    @State private var bottomBarHeight: CGFloat = 104
     @State private var commandText = ""
     @State private var isRunning = false
     @FocusState private var isCommandFocused: Bool
@@ -19,12 +17,11 @@ public struct TerminalView: View {
     }
 
     public var body: some View {
-        let bottomMargin = max(0, keyboard.height) + bottomBarHeight + 18
-
         ZStack(alignment: .top) {
             UUSAYTheme.surfaceBackground(scheme)
                 .ignoresSafeArea()
 
+            // Native safe-area insets: header on top, command bar pinned above keyboard/home indicator.
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
@@ -41,7 +38,7 @@ public struct TerminalView: View {
                                     .foregroundStyle(.tertiary)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.top, 96)
+                            .padding(.top, 40)
                         } else {
                             ForEach(store.terminalEntries) { entry in
                                 VStack(alignment: .leading, spacing: 6) {
@@ -82,73 +79,71 @@ public struct TerminalView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .scrollEdgeEffectStyle(.soft, for: .top)
-                .contentMargins(.top, 60, for: .scrollContent)
-                .contentMargins(.bottom, bottomMargin, for: .scrollContent)
-                .ignoresSafeArea(.all)
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
+                .contentMargins(.top, 8, for: .scrollContent)
+                .contentMargins(.bottom, 10, for: .scrollContent)
+                .ignoresSafeArea(.container, edges: .top)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    terminalHeader
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    terminalBottomBar
+                }
                 .onChange(of: store.terminalEntries.count) { _, _ in
                     withAnimation(.easeOut(duration: 0.18)) {
                         proxy.scrollTo("term-bottom", anchor: .bottom)
                     }
                 }
-
-                VStack {
-                    Spacer(minLength: 0)
-                    terminalBottomBar
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
-                            if h > 36 && abs(h - bottomBarHeight) > 1 { bottomBarHeight = h }
+                .onChange(of: isCommandFocused) { _, focused in
+                    if focused {
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            proxy.scrollTo("term-bottom", anchor: .bottom)
                         }
-                }
-                .background(alignment: .bottom) {
-                    ProgressiveEdgeBlur(edge: .bottom, height: 124)
-                        .ignoresSafeArea(edges: .bottom)
-                        .opacity(keyboard.isVisible ? 0 : 1)
-                        .animation(.easeOut(duration: 0.22), value: keyboard.isVisible)
-                        .allowsHitTesting(false)
-                }
-            }
-
-            ProgressiveEdgeBlur(edge: .top, height: 112)
-                .ignoresSafeArea(edges: .top)
-
-            UUSAYUnifiedHeaderBar(title: "操控台", leadingMode: isWorkspaceRoot ? .sidebar : .back) {
-                HStack(spacing: 2) {
-                    Button {
-                        store.terminalScriptMode.toggle()
-                    } label: {
-                        Image(systemName: store.terminalScriptMode ? "text.alignleft" : "chevron.right.square")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .frame(width: 38, height: 38)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(store.terminalScriptMode ? "切回单行命令" : "切换到脚本模式")
-
-                    Menu {
-                        if !store.terminalHistory.isEmpty {
-                            Section("最近命令") {
-                                ForEach(store.terminalHistory.prefix(12), id: \.self) { h in
-                                    Button(h) { commandText = h }
-                                }
-                            }
-                        }
-                        Button(role: .destructive) {
-                            store.terminalEntries.removeAll()
-                        } label: {
-                            Label("清屏", systemImage: "trash")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .frame(width: 38, height: 38)
-                    }
-                    .accessibilityLabel("操控台菜单")
                 }
-                .padding(.horizontal, 3)
-                .uusayGlassCapsule(interactive: true)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private var terminalHeader: some View {
+        UUSAYUnifiedHeaderBar(title: "操控台", leadingMode: isWorkspaceRoot ? .sidebar : .back) {
+            HStack(spacing: 2) {
+                Button {
+                    store.terminalScriptMode.toggle()
+                } label: {
+                    Image(systemName: store.terminalScriptMode ? "text.alignleft" : "chevron.right.square")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 38, height: 38)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(store.terminalScriptMode ? "切回单行命令" : "切换到脚本模式")
+
+                Menu {
+                    if !store.terminalHistory.isEmpty {
+                        Section("最近命令") {
+                            ForEach(store.terminalHistory.prefix(12), id: \.self) { h in
+                                Button(h) { commandText = h }
+                            }
+                        }
+                    }
+                    Button(role: .destructive) {
+                        store.terminalEntries.removeAll()
+                    } label: {
+                        Label("清屏", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 38, height: 38)
+                }
+                .accessibilityLabel("操控台菜单")
+            }
+            .padding(.horizontal, 3)
+            .uusayGlassCapsule(interactive: true)
+        }
     }
 
     private var terminalBottomBar: some View {

@@ -211,6 +211,8 @@ public struct UUSAYUnifiedPage<Trailing: View, Content: View>: View {
             UUSAYTheme.surfaceBackground(scheme)
                 .ignoresSafeArea()
 
+            // Native iOS 26 scroll-edge treatment: the floating Liquid Glass header is a real
+            // safe-area inset, and the system soft edge effect replaces the old double blur.
             let scroll = ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     content()
@@ -222,8 +224,12 @@ public struct UUSAYUnifiedPage<Trailing: View, Content: View>: View {
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectStyle(.soft, for: .bottom)
-            .contentMargins(.top, 60, for: .scrollContent)
-            .contentMargins(.bottom, 36, for: .scrollContent)
+            .contentMargins(.top, 8, for: .scrollContent)
+            .contentMargins(.bottom, 16, for: .scrollContent)
+            .ignoresSafeArea(.container, edges: .top)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                UUSAYUnifiedHeaderBar(title: title, leadingMode: leadingMode, trailing: trailing)
+            }
 
             if let refreshAction {
                 scroll.refreshable {
@@ -232,20 +238,6 @@ public struct UUSAYUnifiedPage<Trailing: View, Content: View>: View {
             } else {
                 scroll
             }
-
-            // Bottom subtle optical dissolve
-            VStack {
-                Spacer()
-                ProgressiveEdgeBlur(edge: .bottom, height: 48)
-                    .ignoresSafeArea(edges: .bottom)
-            }
-            .allowsHitTesting(false)
-
-            // Top seamless optical blur + floating glass header (zero hard nav bar line!)
-            ProgressiveEdgeBlur(edge: .top, height: 112)
-                .ignoresSafeArea(edges: .top)
-
-            UUSAYUnifiedHeaderBar(title: title, leadingMode: leadingMode, trailing: trailing)
         }
         .toolbar(.hidden, for: .navigationBar)
     }
