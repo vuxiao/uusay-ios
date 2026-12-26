@@ -65,7 +65,10 @@ private final class VoiceSessionBridge: @unchecked Sendable {
                 i += 1
             }
             let rms = sqrt(sum / Float(frameLength))
-            let normalized = min(1.0, max(0.08, rms * 14.0))
+            // dB mapping gives quiet speech visible movement while leaving a
+            // small floor for room tone; the waveform maps this to amplitude.
+            let db = 20 * log10(max(rms, 1e-5))
+            let normalized = min(1.0, max(0.06, (db + 55) / 45))
             onLevel(normalized)
         }
 
@@ -139,7 +142,7 @@ public final class VoiceDictationEngine {
     public var isCancelingHold = false
     public var transcript = ""
     public var errorMessage: String?
-    public var audioLevels: [Float] = Array(repeating: 0.14, count: 16)
+    public var audioLevels: [Float] = Array(repeating: 0.10, count: 24)
     /// 系统识别在用户未点「完成」时自行收尾（例如长时间听写触达识别上限或路由变化），
     /// 这里把已经识别出的文字交出去，由输入岛自动填回输入框，避免录音条消失、文字被吞。
     public var autoCommittedText: String?
@@ -304,7 +307,7 @@ public final class VoiceDictationEngine {
         isRecording = false
         isHoldMode = false
         isCancelingHold = false
-        audioLevels = Array(repeating: 0.14, count: 16)
+        audioLevels = Array(repeating: 0.10, count: 24)
         bridge.stop(endAudio: endAudio)
     }
 }

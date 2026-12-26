@@ -16,86 +16,124 @@ struct CameraHalfSheetView: View {
     @StateObject private var controller = CameraHalfController()
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
+        GeometryReader { geo in
+            let bottomInset = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows)
+                .first(where: \.isKeyWindow)?.safeAreaInsets.bottom ?? 0
+            let cardHeight = geo.size.height * 0.62
 
-            switch controller.status {
-            case .running:
-                CameraPreviewView(session: controller.session)
+            ZStack(alignment: .bottom) {
+                Color.black
+                    .opacity(0.30)
                     .ignoresSafeArea()
-            case .denied:
-                VStack(spacing: 12) {
-                    Image(systemName: "camera.fill")
-                        .font(.system(size: 32, weight: .light))
-                        .foregroundStyle(.white.opacity(0.7))
-                    Text("未获得相机权限")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                    Text("请在系统设置中允许 UUSAY 使用相机")
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.65))
-                    Button("打开设置") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
+                    .contentShape(Rectangle())
+                    .onTapGesture { closeCamera() }
+
+                // Custom bottom card instead of a native sheet: on iOS 26 a
+                // sheet detaches from the screen edges and leaves a light gap
+                // under the camera. This card is pinned to the true screen
+                // bottom so the black surface runs edge to edge.
+                ZStack {
+                    Color.black
+
+                    switch controller.status {
+                    case .running:
+                        CameraPreviewView(session: controller.session)
+                    case .denied:
+                        VStack(spacing: 12) {
+                            Image(systemName: "camera.fill")
+                                .font(.system(size: 32, weight: .light))
+                                .foregroundStyle(.white.opacity(0.7))
+                            Text("未获得相机权限")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                            Text("请在系统设置中允许 UUSAY 使用相机")
+                                .font(.footnote)
+                                .foregroundStyle(.white.opacity(0.65))
+                            Button("打开设置") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) {
+                                    UIApplication.shared.open(url)
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .padding(.top, 4)
                         }
+                    case .idle, .configuring:
+                        ProgressView()
+                            .tint(.white)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .padding(.top, 4)
                 }
-            case .idle, .configuring:
-                ProgressView()
-                    .tint(.white)
-            }
-        }
-        .overlay(alignment: .topLeading) {
-            Button {
-                controller.stop()
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(Circle().fill(Color.white.opacity(0.16)))
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .padding(.leading, 16)
-            .padding(.top, 14)
-            .accessibilityLabel("关闭相机")
-        }
-        .overlay(alignment: .bottom) {
-            if controller.status == .running {
-                Button {
-                    controller.capture { data, name in
-                        onCapture(data, name)
-                        dismiss()
+                .frame(maxWidth: .infinity)
+                .frame(height: cardHeight)
+                .background(Color.black)
+                .clipShape(
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: UUSAYRadius.xxl,
+                        topTrailingRadius: UUSAYRadius.xxl,
+                        bottomLeadingRadius: 0,
+                        bottomTrailingRadius: 0,
+                        style: .continuous
+                    )
+                )
+                .overlay(alignment: .topLeading) {
+                    Button {
+                        closeCamera()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(Color.white.opacity(0.16)))
+                            .frame(width: 44, height: 44)
                     }
-                } label: {
-                    ZStack {
-                        Circle()
-                            .strokeBorder(Color.white, lineWidth: 4)
-                            .frame(width: 72, height: 72)
-                        Circle()
-                            .fill(Color.white)
-                            .frame(width: 58, height: 58)
-                            .scaleEffect(controller.isCapturing ? 0.86 : 1)
-                    }
-                    .frame(width: 84, height: 84)
-                    .contentShape(Circle())
+                    .buttonStyle(.plain)
+                    .padding(.leading, 16)
+                    .padding(.top, 14)
+                    .accessibilityLabel("关闭相机")
                 }
-                .buttonStyle(.plain)
-                .disabled(controller.isCapturing)
-                .padding(.bottom, 18)
-                .accessibilityLabel("拍照")
+                .overlay(alignment: .bottom) {
+                    if controller.status == .running {
+                        Button {
+                            controller.capture { data, name in
+                                onCapture(data, name)
+                                closeCamera()
+                            }
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .strokeBorder(Color.white, lineWidth: 4)
+                                    .frame(width: 72, height: 72)
+                                Circle()
+                                    .fill(Color.white)
+                                    .frame(width: 58, height: 58)
+                                    .scaleEffect(controller.isCapturing ? 0.86 : 1)
+                            }
+                            .frame(width: 84, height: 84)
+                            .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(controller.isCapturing)
+                        .padding(.bottom, bottomInset + 16)
+                        .accessibilityLabel("拍照")
+                    }
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
+        .ignoresSafeArea()
+        .presentationBackground(.clear)
         .task {
             await controller.start()
         }
         .onDisappear {
             controller.stop()
         }
+    }
+
+    private func closeCamera() {
+        controller.stop()
+        dismiss()
     }
 }
 

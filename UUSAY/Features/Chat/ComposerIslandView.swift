@@ -25,7 +25,6 @@ public struct ComposerIslandView: View {
     @State private var showPhotosSheet = false
     @State private var documentPresenter = DocumentPickerPresenter()
     @State private var lightbox: LightboxTarget?
-    @State private var cameraDetent: PresentationDetent = .fraction(0.62)
     @State private var photoSelection: [PhotosPickerItem] = []
     @State private var restoreFocusAfterPicker = false
     @State private var isLoadingPhotos = false
@@ -122,7 +121,7 @@ public struct ComposerIslandView: View {
             }
             .onChange(of: store.voice.isRecording) { _, recording in
                 if !recording, !isFinalizingVoice {
-                    voiceFlowActive = false
+                    withAnimation(Self.morphSpring) { voiceFlowActive = false }
                 }
             }
             .onChange(of: store.voice.errorMessage) { _, message in
@@ -141,14 +140,14 @@ public struct ComposerIslandView: View {
                 voiceFlowActive = false
                 insertDictatedText(autoText)
             }
-            .sheet(isPresented: $showCamera, onDismiss: finishPickerPresentation) {
+            // Camera is a custom bottom card inside a transparent full-screen
+            // cover. A native .sheet on iOS 26 floats 8pt off the bottom and
+            // sides, which left a visible light margin under the black camera.
+            .fullScreenCover(isPresented: $showCamera, onDismiss: finishPickerPresentation) {
                 CameraHalfSheetView { data, name in
                     store.chat.attachments.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
                 }
-                .presentationDetents([.fraction(0.62), .large], selection: $cameraDetent)
-                .presentationCornerRadius(UUSAYRadius.xxl)
-                .presentationDragIndicator(.hidden)
-                .presentationBackground(.black)
+                .presentationBackground(.clear)
             }
             // Native system Photos picker sheet: Cancel/Add, search, albums, privacy
             // prompt, Face ID unlock and interactive swipe-to-dismiss are all supplied
@@ -208,13 +207,10 @@ public struct ComposerIslandView: View {
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
-            if isVoiceSessionActive {
-                voiceRecordingRow
-                    .transition(.opacity)
-            } else {
-                normalInputRow
-                    .transition(.opacity)
-            }
+            // Voice mode is not a separate taller row: it morphs in place on
+            // the same single-line island (plus rotates into X, text becomes
+            // the live waveform, send turns into confirm).
+            normalInputRow
         }
         .uusayGlassRect(cornerRadius: Self.shellRadius, interactive: false)
     }
@@ -262,30 +258,46 @@ public struct ComposerIslandView: View {
             plusMenu
 
             ZStack(alignment: .bottomTrailing) {
-                ComposerTextView(
-                    text: $chat.inputText,
-                    contentHeight: $textViewHeight,
-                    fontSize: effectiveFontSize,
-                    maxLines: Self.maxInputLines,
-                    isFocused: $isInputFocused,
-                    proxy: textProxy
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: max(textViewHeight, 20))
-                .padding(.vertical, rowVerticalPadding)
-                .padding(.leading, 2)
-                .padding(.trailing, trailingReserve + UUSAYSpacing.xxs)
-                .overlay(alignment: .topLeading) {
-                    if chat.inputText.isEmpty {
-                        Text(inputPlaceholder)
-                            .font(.system(size: effectiveFontSize))
-                            .foregroundStyle(Color(uiColor: .placeholderText))
-                            .lineLimit(1)
-                            .padding(.top, rowVerticalPadding)
-                            .padding(.leading, 2)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                if isVoiceSessionActive {
+                    VoiceWaveformView(
+                        levels: store.voice.audioLevels,
+                        color: store.prefs.accentTheme.color
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 34)
+                    .padding(.leading, 2)
+                    .padding(.trailing, UUSAYSize.control + UUSAYSpacing.xxs)
+                    .frame(maxWidth: .infinity, minHeight: currentSingleLineHeight, alignment: .center)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("composer.voice")
+                    .transition(.opacity)
+                } else {
+                    ComposerTextView(
+                        text: $chat.inputText,
+                        contentHeight: $textViewHeight,
+                        fontSize: effectiveFontSize,
+                        maxLines: Self.maxInputLines,
+                        isFocused: $isInputFocused,
+                        proxy: textProxy
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: max(textViewHeight, 20))
+                    .padding(.vertical, rowVerticalPadding)
+                    .padding(.leading, 2)
+                    .padding(.trailing, trailingReserve + UUSAYSpacing.xxs)
+                    .overlay(alignment: .topLeading) {
+                        if chat.inputText.isEmpty {
+                            Text(inputPlaceholder)
+                                .font(.system(size: effectiveFontSize))
+                                .foregroundStyle(Color(uiColor: .placeholderText))
+                                .lineLimit(1)
+                                .padding(.top, rowVerticalPadding)
+                                .padding(.leading, 2)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                     }
+                    .transition(.opacity)
                 }
 
                 trailingInputControls
@@ -299,29 +311,44 @@ public struct ComposerIslandView: View {
     }
 
     private var plusMenu: some View {
-        Button {
-            HapticsEngine.button(store.prefs, style: .light)
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
-                showPlusMenu.toggle()
+        let voiceActive = isVoiceSessionActive
+        let rotated = showPlusMenu || voiceActive
+        return Button {
+            if voiceActive {
+                HapticsEngine.voice(store.prefs)
+                withAnimation(Self.morphSpring) {
+                    cancelVoiceSession()
+                }
+            } else {
+                HapticsEngine.button(store.prefs, style: .light)
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                    showPlusMenu.toggle()
+                }
             }
         } label: {
+            // The same glyph is shared by every state: + rotates 45° into the
+            // attachment-menu X, and the exact same rotation becomes the voice
+            // cancel X. One continuous morph instead of swapping icons.
             Image(systemName: "plus")
                 .font(.system(size: UUSAYSize.icon16, weight: .medium))
                 .foregroundStyle(.primary)
-                .rotationEffect(.degrees(showPlusMenu ? 45 : 0))
+                .rotationEffect(.degrees(rotated ? 45 : 0))
+                .animation(Self.morphSpring, value: rotated)
                 .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .tint(.primary)
         .padding(.top, controlTopPadding)
-        .accessibilityLabel(showPlusMenu ? "关闭添加菜单" : "添加照片、拍照或文件")
-        .accessibilityIdentifier("composer.plus")
+        .accessibilityLabel(voiceActive ? "取消语音" : (showPlusMenu ? "关闭添加菜单" : "添加照片、拍照或文件"))
+        .accessibilityIdentifier(voiceActive ? "composer.voice.cancel" : "composer.plus")
     }
 
     @ViewBuilder
     private var trailingInputControls: some View {
-        if store.chat.isEditing {
+        if isVoiceSessionActive {
+            voiceConfirmOrbButton
+        } else if store.chat.isEditing {
             confirmEditOrbButton
         } else if store.chat.isStreaming && !canSend {
             stopOrbButton
@@ -342,7 +369,10 @@ public struct ComposerIslandView: View {
         Button {
             HapticsEngine.voice(store.prefs)
             restoreFocusAfterVoice = isInputFocused
-            voiceFlowActive = true
+            showPlusMenu = false
+            withAnimation(Self.morphSpring) {
+                voiceFlowActive = true
+            }
             Task { await startTapVoice() }
         } label: {
             Image(systemName: "mic")
@@ -416,76 +446,32 @@ public struct ComposerIslandView: View {
         .accessibilityLabel("停止生成")
     }
 
-    // MARK: - Voice Recording State (in-place inside the same island)
+    // MARK: - Voice Confirm (lives on the same single line as the composer)
 
-    private var voiceStatusCaption: String {
-        if isFinalizingVoice { return "正在整理…" }
-        if store.voice.isRecording { return "正在聆听" }
-        return "正在准备…"
-    }
-
-    private var voiceRecordingRow: some View {
-        let barColor = store.prefs.accentTheme.color
-        return VStack(spacing: 2) {
-            HStack(spacing: 0) {
-                Button {
-                    HapticsEngine.voice(store.prefs)
-                    cancelVoiceSession()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(UUSAYTheme.subtleFill(scheme)))
-                        .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("取消语音")
-                .accessibilityIdentifier("composer.voice.cancel")
-
-                Spacer(minLength: 0)
-
-                HStack(alignment: .center, spacing: 2.5) {
-                    ForEach(Array(store.voice.audioLevels.enumerated()), id: \.offset) { _, lvl in
-                        Capsule()
-                            .fill(barColor)
-                            .frame(width: 3, height: max(4, CGFloat(lvl) * 24))
-                            .animation(.easeOut(duration: 0.10), value: lvl)
-                    }
-                }
-                .frame(width: 86, height: 28, alignment: .center)
-                .clipped()
-
-                Spacer(minLength: 0)
-
-                Button {
-                    HapticsEngine.voice(store.prefs)
-                    finishVoice()
-                } label: {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(barColor))
-                        .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("完成语音输入")
-                .accessibilityIdentifier("composer.voice.confirm")
-            }
-
-            Text(voiceStatusCaption)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(UUSAYTheme.secondaryText(scheme))
-                .frame(maxWidth: .infinity, alignment: .center)
+    private var voiceConfirmOrbButton: some View {
+        let enabled = !isFinalizingVoice
+        return Button {
+            HapticsEngine.voice(store.prefs)
+            finishVoice()
+        } label: {
+            Image(systemName: "checkmark")
+                .font(.system(size: UUSAYSize.icon16, weight: .bold))
+                .foregroundStyle(enabled ? Color.white : Color.white.opacity(0.75))
+                .frame(width: UUSAYSize.icon32, height: UUSAYSize.icon32)
+                .background(
+                    Circle().fill(
+                        enabled
+                            ? store.prefs.accentTheme.color
+                            : store.prefs.accentTheme.color.opacity(0.65)
+                    )
+                )
+                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                .contentShape(Rectangle())
         }
-        .padding(.top, 6)
-        .padding(.bottom, 8)
-        .padding(.horizontal, 4)
-        .frame(maxWidth: .infinity)
-        .accessibilityIdentifier("composer.voice")
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel("完成语音输入")
+        .accessibilityIdentifier("composer.voice.confirm")
     }
 
     // MARK: - Attachment Preview Strip
@@ -690,7 +676,7 @@ public struct ComposerIslandView: View {
         voiceFlowActive = true
         let ok = await store.voice.start(localeIdentifier: store.prefs.voiceLocale, holdMode: false)
         if !ok {
-            voiceFlowActive = false
+            withAnimation(Self.morphSpring) { voiceFlowActive = false }
             if let err = store.voice.errorMessage {
                 store.voice.errorMessage = nil
                 store.showToast(err, isError: true)
@@ -716,8 +702,10 @@ public struct ComposerIslandView: View {
         isFinalizingVoice = true
         Task { @MainActor in
             let text = await store.voice.stopAndCollect()
-            isFinalizingVoice = false
-            voiceFlowActive = false
+            withAnimation(Self.morphSpring) {
+                isFinalizingVoice = false
+                voiceFlowActive = false
+            }
             guard !text.isEmpty else {
                 store.showToast("没有识别到语音内容", isError: true)
                 return
@@ -995,6 +983,86 @@ private struct AttachmentThumbnailView: View {
         }
     }
 }
+// MARK: - Live Voice Waveform (real microphone levels, original liquid-ribbon language)
+
+/// A continuous liquid ribbon driven by the rolling microphone RMS buffer.
+/// Unlike a generic bar meter, the ribbon keeps a slow breathing ripple in
+/// silence and swells / travels when the user speaks, so the control always
+/// feels alive while its amplitude is a truthful readout of voice energy.
+private struct VoiceWaveformView: View {
+    let levels: [Float]
+    let color: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+            Canvas { context, size in
+                let time = timeline.date.timeIntervalSinceReferenceDate
+                let samples = 56
+                func halfHeight(at u: CGFloat, phase: Double, energyScale: CGFloat) -> CGFloat {
+                    let values = levels.isEmpty ? [Float(0.10)] : levels
+                    let pos = u * CGFloat(max(values.count - 1, 1))
+                    let lower = Int(floor(pos))
+                    let upper = min(lower + 1, values.count - 1)
+                    let frac = pos - CGFloat(lower)
+                    let raw = Double(values[lower]) * Double(1 - frac) + Double(values[upper]) * Double(frac)
+                    let level = min(1.0, max(0.06, raw))
+                    // Slow breathing base keeps the ribbon visibly alive while
+                    // listening; the real level pushes amplitude upward.
+                    let breath = 0.09 + 0.035 * sin(time * 1.8 + Double(u) * 2.4)
+                    let ripple = 0.76 + 0.24 * sin(Double(u) * 11.0 - time * 5.4 + phase)
+                    let half = (level * 0.86 + breath) * Double(size.height) * 0.5 * ripple * Double(energyScale)
+                    return max(1.6, min(size.height * 0.46, CGFloat(half)))
+                }
+
+                func ribbonPath(phase: Double, energyScale: CGFloat) -> Path {
+                    var top: [CGPoint] = []
+                    var bottom: [CGPoint] = []
+                    top.reserveCapacity(samples)
+                    bottom.reserveCapacity(samples)
+                    for i in 0..<samples {
+                        let u = CGFloat(i) / CGFloat(samples - 1)
+                        let x = u * size.width
+                        let h = halfHeight(at: u, phase: phase, energyScale: energyScale)
+                        top.append(CGPoint(x: x, y: size.height / 2 - h))
+                        bottom.append(CGPoint(x: x, y: size.height / 2 + h))
+                    }
+                    var path = Path()
+                    path.move(to: top[0])
+                    for point in top.dropFirst() { path.addLine(to: point) }
+                    for point in bottom.reversed() { path.addLine(to: point) }
+                    path.closeSubpath()
+                    return path
+                }
+
+                let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                // Soft echo ribbon trailing behind the main flow.
+                context.opacity = 1
+                context.fill(
+                    ribbonPath(phase: -0.9, energyScale: 0.62),
+                    with: .color(color.opacity(0.20))
+                )
+                var glow = context
+                glow.addFilter(.shadow(color: color.opacity(0.30), radius: 6, x: 0, y: 0))
+                glow.fill(
+                    ribbonPath(phase: 0, energyScale: 1),
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            color.opacity(0.92),
+                            color.opacity(0.62),
+                            color.opacity(0.92)
+                        ]),
+                        startPoint: CGPoint(x: 0, y: center.y),
+                        endPoint: CGPoint(x: size.width, y: center.y)
+                    )
+                )
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: - Plus Attachment Menu (anchored liquid glass popover above the + button)
 
 public enum PlusMenuChoice {
@@ -1004,9 +1072,13 @@ public enum PlusMenuChoice {
 }
 
 struct PlusAttachmentMenuView: View {
-    /// ChatGPT-style growing glass panel: ~288pt wide, 60pt rows, circular
-    /// 40pt icon wells, no separators, bottom edge sits on the input island.
-    static let height: CGFloat = 200
+    /// Compact panel that reads as an upward growth of the composer itself:
+    /// 240×160, 48pt rows, 34pt icon wells, and the exact same 28pt corner
+    /// radius as the island so the bottom-left arcs share one continuous curve.
+    static let width: CGFloat = 240
+    static let rowHeight: CGFloat = 48
+    static let verticalPadding: CGFloat = 8
+    static let height: CGFloat = rowHeight * 3 + verticalPadding * 2
 
     let onPhotos: () -> Void
     let onCamera: () -> Void
@@ -1020,31 +1092,31 @@ struct PlusAttachmentMenuView: View {
             row(icon: "photo.on.rectangle", title: "照片", id: "photos", action: onPhotos)
             row(icon: "paperclip", title: "文件", id: "files", action: onFiles)
         }
-        .padding(.vertical, 10)
-        .frame(height: Self.height)
-        .uusayGlassRect(cornerRadius: 34, interactive: false)
-        .shadow(color: .black.opacity(scheme == .dark ? 0.38 : 0.10), radius: 28, x: 0, y: 10)
+        .padding(.vertical, Self.verticalPadding)
+        .frame(width: Self.width, height: Self.height)
+        .uusayGlassRect(cornerRadius: UUSAYRadius.xl, interactive: false)
     }
 
     private func row(icon: String, title: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 Image(systemName: icon)
-                    .font(.system(size: 18, weight: .medium))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(.primary)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 34, height: 34)
                     .background(
                         Circle().fill(
                             scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.055)
                         )
                     )
                 Text(title)
-                    .font(.system(size: 17, weight: .medium))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(.primary)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 16)
-            .frame(height: 60)
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: Self.rowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

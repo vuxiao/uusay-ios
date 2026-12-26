@@ -67,11 +67,9 @@ public struct RootContainerView: View {
                     .frame(width: sidebarWidth, height: geo.size.height)
                     .opacity(0.56 + 0.44 * progress)
                     .offset(x: -sidebarWidth * 0.10 * (1 - progress))
-                    .overlay(
-                        Color.black
-                            .opacity((scheme == .dark ? 0.14 : 0.035) * progress)
-                            .allowsHitTesting(false)
-                    )
+                    // No tinted overlay here: it was applied inside the safe
+                    // area only, leaving a visible grey seam under the status
+                    // bar. Depth comes from the pushed card's shadow instead.
                     .allowsHitTesting(progress > 0.15 && !store.isSidebarSearchActive)
                     .accessibilityHidden(progress < 0.99)
             }

@@ -214,9 +214,11 @@ public struct ChatScreen: View {
         GeometryReader { geo in
             if showPlusMenu, scrollModel.composerGlobalFrame != .zero {
                 let frame = scrollModel.composerGlobalFrame
-                let panelWidth: CGFloat = 288
+                let panelWidth = PlusAttachmentMenuView.width
                 let panelHeight = PlusAttachmentMenuView.height
-                let islandInset: CGFloat = (isInputFocused || !store.chat.inputText.isEmpty || !store.chat.attachments.isEmpty || store.chat.isEditing) ? 12 : 20
+                // Must mirror ComposerIslandView's outer horizontal padding so the
+                // menu's bottom-left corner shares the exact arc of the glass shell.
+                let islandInset: CGFloat = (isInputFocused || !store.chat.inputText.isEmpty || !store.chat.attachments.isEmpty || store.chat.isEditing) ? UUSAYSpacing.sm : 20
                 let leading = min(max(frame.minX + islandInset, 12), geo.size.width - panelWidth - 12)
                 // The island frame is measured on ComposerIslandView itself (before
                 // keyboard padding), so maxY is the bottom edge of the glass shell.
@@ -278,6 +280,13 @@ public struct ChatScreen: View {
 
     // MARK: - Floating Liquid Glass Top Bar (Unified Native Menu!)
 
+    /// A whisper of neutral tint makes the Liquid Glass controls read against a
+    /// pure white canvas, matching the weight of ChatGPT's top bar instead of
+    /// washing out to nearly invisible white.
+    private var topBarGlassTint: Color? {
+        scheme == .dark ? Color.white.opacity(0.035) : Color.black.opacity(0.05)
+    }
+
     private var floatingTopBar: some View {
         @Bindable var chat = store.chat
 
@@ -305,7 +314,7 @@ public struct ChatScreen: View {
                 }
                 .buttonStyle(.plain)
                 .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                .uusayGlassCircle(interactive: true)
+                .uusayGlassCircle(interactive: true, tint: topBarGlassTint)
                 .accessibilityLabel("打开侧边栏")
 
                 // Main Liquid Glass menu anchored on the model/avatar capsule:
@@ -392,7 +401,7 @@ public struct ChatScreen: View {
                     .contentShape(Capsule())
                 }
                 .tint(.primary)
-                .uusayGlassCapsule(interactive: true)
+                .uusayGlassCapsule(interactive: true, tint: topBarGlassTint)
                 .accessibilityLabel("切换模型、工作模式与权限")
                 .accessibilityIdentifier("chat.menu.trigger")
 
@@ -464,7 +473,7 @@ public struct ChatScreen: View {
                 .tint(.primary)
                 .padding(.horizontal, UUSAYSpacing.xxs)
                 .frame(height: UUSAYSize.control)
-                .uusayGlassCapsule(interactive: true)
+                .uusayGlassCapsule(interactive: true, tint: topBarGlassTint)
             }
             .padding(.horizontal, UUSAYSpacing.md)
             .padding(.top, UUSAYSpacing.xs)

@@ -132,10 +132,10 @@ public struct SidebarLinesIcon: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Capsule()
-                .fill(scheme == .dark ? Color.white.opacity(0.78) : Color(white: 0.48))
+                .fill(scheme == .dark ? Color.white.opacity(0.88) : Color(white: 0.28))
                 .frame(width: 17, height: 2)
             Capsule()
-                .fill(scheme == .dark ? Color.white.opacity(0.78) : Color(white: 0.48))
+                .fill(scheme == .dark ? Color.white.opacity(0.88) : Color(white: 0.28))
                 .frame(width: 12, height: 2)
         }
     }
