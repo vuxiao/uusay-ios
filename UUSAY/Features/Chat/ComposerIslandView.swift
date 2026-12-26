@@ -825,18 +825,18 @@ private struct ComposerTextView: UIViewRepresentable {
 
         func syncFocus() {
             guard let textView else { return }
-            let wantsFocus = parent.isFocused.wrappedValue
+            let wantsFocus = parent.isFocused
             if wantsFocus, !textView.isFirstResponder {
                 DispatchQueue.main.async { [weak self, weak textView] in
                     guard let self, let textView else { return }
-                    if self.parent.isFocused.wrappedValue, !textView.isFirstResponder {
+                    if self.parent.isFocused, !textView.isFirstResponder {
                         textView.becomeFirstResponder()
                     }
                 }
             } else if !wantsFocus, textView.isFirstResponder {
                 DispatchQueue.main.async { [weak self, weak textView] in
                     guard let self, let textView else { return }
-                    if !self.parent.isFocused.wrappedValue, textView.isFirstResponder {
+                    if !self.parent.isFocused, textView.isFirstResponder {
                         textView.resignFirstResponder()
                     }
                 }
@@ -885,15 +885,15 @@ private struct ComposerTextView: UIViewRepresentable {
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
-            if !parent.isFocused.wrappedValue {
-                parent.isFocused.wrappedValue = true
+            if !parent.isFocused {
+                parent.isFocused = true
             }
             applyPendingSelection()
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
-            if parent.isFocused.wrappedValue {
-                parent.isFocused.wrappedValue = false
+            if parent.isFocused {
+                parent.isFocused = false
             }
         }
 
@@ -966,7 +966,7 @@ private struct AttachmentThumbnailView: View {
 }
 // MARK: - Plus Attachment Menu (anchored liquid glass popover above the + button)
 
-enum PlusMenuChoice {
+public enum PlusMenuChoice {
     case photos
     case camera
     case files
