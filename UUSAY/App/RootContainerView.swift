@@ -44,6 +44,11 @@ public struct RootContainerView: View {
 
     public var body: some View {
         @Bindable var appStore = store
+        // Read drawer state at body level so every sibling layer is invalidated by
+        // the same observation; reading inside GeometryReader closures alone can
+        // leave the full-screen mask/shadow layers stale after rapid toggles.
+        let isSidebarOpen = store.isSidebarOpen
+        let currentDragOffset = dragOffset
 
         ZStack {
             UUSAYTheme.surfaceBackground(scheme)
@@ -53,7 +58,7 @@ public struct RootContainerView: View {
             // keep exact native insets.
             GeometryReader { geo in
                 let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
-                let progress = sidebarProgress(width: sidebarWidth)
+                let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
 
                 CommandSidebarView()
                     .frame(width: sidebarWidth, height: geo.size.height)
@@ -68,16 +73,16 @@ public struct RootContainerView: View {
             // Its content still lays out in the system safe area below.
             GeometryReader { fullGeo in
                 let sidebarWidth = Self.sidebarWidth(for: fullGeo.size.width)
-                let progress = sidebarProgress(width: sidebarWidth)
+                let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
                 let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
 
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(UUSAYTheme.surfaceBackground(scheme))
                     .frame(width: fullGeo.size.width, height: fullGeo.size.height)
                     .shadow(
-                        color: .black.opacity((scheme == .dark ? 0.34 : 0.11) * progress),
-                        radius: 20,
-                        x: -6,
+                        color: .black.opacity((scheme == .dark ? 0.34 : 0.12) * progress),
+                        radius: 9,
+                        x: -2,
                         y: 0
                     )
                     .offset(x: progress * sidebarWidth)
@@ -91,7 +96,7 @@ public struct RootContainerView: View {
             // painted by the sibling layers above instead.
             GeometryReader { geo in
                 let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
-                let progress = sidebarProgress(width: sidebarWidth)
+                let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
                 let cardTranslateX = progress * sidebarWidth
 
                 NavigationStack(path: $appStore.path) {
@@ -154,7 +159,7 @@ public struct RootContainerView: View {
             // 3. one hairline edge only while the drawer is engaged.
             GeometryReader { fullGeo in
                 let sidebarWidth = Self.sidebarWidth(for: fullGeo.size.width)
-                let progress = sidebarProgress(width: sidebarWidth)
+                let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
                 let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
 
                 ZStack {
@@ -235,8 +240,8 @@ public struct RootContainerView: View {
         min(width * 0.82, 320)
     }
 
-    private func sidebarProgress(width: CGFloat) -> CGFloat {
-        let raw = ((store.isSidebarOpen ? width : 0) + dragOffset) / width
+    private static func sidebarProgress(width: CGFloat, isOpen: Bool, dragOffset: CGFloat) -> CGFloat {
+        let raw = ((isOpen ? width : 0) + dragOffset) / width
         return max(0, min(1, raw))
     }
 
