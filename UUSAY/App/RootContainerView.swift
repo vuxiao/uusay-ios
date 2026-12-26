@@ -163,6 +163,13 @@ public struct RootContainerView: View {
             // and the real status-bar / home-indicator insets are re-injected above and
             // below so every screen lays out against the real device chrome.
             .ignoresSafeArea(.container, edges: .all)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in
+                // Rotation / split resizing: pick up the new physical insets once layout settles.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(120))
+                    metrics.refresh()
+                }
+            }
 
             // Full-width Liquid Glass Search Overlay (keeps peeking right workspace completely still!)
             if store.isSidebarSearchActive {

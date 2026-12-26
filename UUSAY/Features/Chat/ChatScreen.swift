@@ -382,6 +382,7 @@ public struct ChatScreen: View {
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
+                .tint(.primary)
                 .accessibilityLabel("切换模型与本对话设置")
 
                 Spacer(minLength: 4)
@@ -454,6 +455,7 @@ public struct ChatScreen: View {
                     }
                     .accessibilityLabel("更多操作")
                 }
+                .tint(.primary)
                 .padding(.horizontal, 3)
                 .uusayGlassCapsule(interactive: true)
             }
