@@ -53,10 +53,10 @@ public struct ComposerIslandView: View {
     private static var heightSpring: Animation { .snappy(duration: 0.20, extraBounce: 0) }
     private static var morphSpring: Animation { .spring(response: 0.30, dampingFraction: 0.86) }
     private static let shellRadius: CGFloat = UUSAYRadius.xl
-    private static let collapsedSingleLineHeight: CGFloat = 46
-    private static let singleLineHeight: CGFloat = 52
-    private static let textVerticalPadding: CGFloat = 16
-    private static let collapsedTextVerticalPadding: CGFloat = 13.5
+    private static let collapsedSingleLineHeight: CGFloat = 44
+    private static let singleLineHeight: CGFloat = 56
+    private static let textVerticalPadding: CGFloat = 18
+    private static let collapsedTextVerticalPadding: CGFloat = 12.5
     private static let maxInputLines: Int = 4
 
     /// Idle composer tucks in slightly; tapping / typing / attaching grows the same
@@ -107,7 +107,9 @@ public struct ComposerIslandView: View {
 
     public var body: some View {
         islandBody
-            .padding(.horizontal, UUSAYSpacing.sm)
+            // Compact idle pill sits visually tucked in; focusing expands it
+            // wider and taller while the keyboard lift raises it in one motion.
+            .padding(.horizontal, isExpanded ? UUSAYSpacing.sm : 20)
             .animation(Self.contentSpring, value: store.chat.attachments.count)
             .animation(Self.contentSpring, value: isVoiceSessionActive)
             .animation(Self.heightSpring, value: textViewHeight)

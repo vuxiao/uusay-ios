@@ -216,7 +216,8 @@ public struct ChatScreen: View {
                 let frame = scrollModel.composerGlobalFrame
                 let panelWidth: CGFloat = 288
                 let panelHeight = PlusAttachmentMenuView.height
-                let leading = min(max(frame.minX + Self.composerInset, 12), geo.size.width - panelWidth - 12)
+                let islandInset: CGFloat = (isInputFocused || !store.chat.inputText.isEmpty || !store.chat.attachments.isEmpty || store.chat.isEditing) ? 12 : 20
+                let leading = min(max(frame.minX + islandInset, 12), geo.size.width - panelWidth - 12)
                 // The island frame is measured on ComposerIslandView itself (before
                 // keyboard padding), so maxY is the bottom edge of the glass shell.
                 // Aligning the panel bottom there makes the menu appear to grow out

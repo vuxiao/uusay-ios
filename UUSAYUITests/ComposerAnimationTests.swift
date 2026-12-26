@@ -168,7 +168,7 @@ final class ComposerAnimationTests: XCTestCase {
         XCTAssertLessThan(multilinePlusY, singlePlusY - 20, "island should grow upward with multiline text")
         XCTAssertLessThanOrEqual(abs(multilineMicY - singleMicY), 4, "action buttons must stay fixed at the island bottom")
 
-        let maxRowHeight: CGFloat = 112
+        let maxRowHeight: CGFloat = 116
         let grownHeight = multilineMicY - multilinePlusY + 44
         XCTAssertLessThanOrEqual(grownHeight, maxRowHeight, "input should cap at four visible lines and scroll internally")
     }
