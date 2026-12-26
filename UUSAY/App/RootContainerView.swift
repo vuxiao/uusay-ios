@@ -182,21 +182,12 @@ public struct RootContainerView: View {
                 .task { await store.unlockWithBiometrics() }
             }
         }
-        // Settings stays a native .sheet (never a full-screen cover). Opening it
-        // from the sidebar closes the drawer first so the sheet dims the plain
-        // chat surface exactly once — no stacked drawer scrim darkening the
-        // backdrop and no lingering gray after returning from a sub-page.
+        // Settings stays a native .sheet (never a full-screen cover). Whatever
+        // surface opened it stays put underneath, so dismissing Settings returns
+        // to the exact drawer/chat context the user came from.
         .sheet(isPresented: $appStore.showSettingsSheet) {
             SettingsView()
                 .presentationBackground(UUSAYTheme.surfaceBackground(scheme))
-        }
-        .onChange(of: appStore.showSettingsSheet) { _, showing in
-            if showing && store.isSidebarOpen {
-                withAnimation(Self.drawerMotion) {
-                    store.isSidebarOpen = false
-                    dragOffset = 0
-                }
-            }
         }
         .sheet(isPresented: $appStore.showConnectSheet) {
             ConnectServerView()
@@ -253,10 +244,10 @@ public struct RootContainerView: View {
             }
     }
 
-    /// Native push-back proportion from IMG_2900: the pushed card leaves ~19%
-    /// of the screen showing the workspace strip; the sidebar fills the rest.
+    /// Balanced drawer width: a 3:1 sidebar-to-peek rhythm keeps the sidebar
+    /// comfortable without squeezing session titles or the dock controls.
     private static func sidebarWidth(for width: CGFloat) -> CGFloat {
-        width * 0.81
+        width * 0.75
     }
 
     private static func sidebarProgress(width: CGFloat, isOpen: Bool, dragOffset: CGFloat) -> CGFloat {

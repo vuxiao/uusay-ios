@@ -21,8 +21,9 @@ public final class KeyboardObserver {
         ) { [weak self] notification in
             let endFrame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
             let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
+            let curve = (notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.intValue ?? 7
             MainActor.assumeIsolated {
-                self?.applyFrame(endFrame, duration: duration)
+                self?.applyFrame(endFrame, duration: duration, curve: curve)
             }
         }
         let hideToken = nc.addObserver(
@@ -31,8 +32,9 @@ public final class KeyboardObserver {
             queue: .main
         ) { [weak self] notification in
             let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
+            let curve = (notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.intValue ?? 7
             MainActor.assumeIsolated {
-                withAnimation(.easeOut(duration: max(0.18, duration))) {
+                withAnimation(Self.keyboardAnimation(duration: duration, curve: curve)) {
                     self?.height = 0
                     self?.isVisible = false
                 }
@@ -48,13 +50,29 @@ public final class KeyboardObserver {
         }
     }
 
-    private func applyFrame(_ endFrame: CGRect?, duration: Double) {
+    private func applyFrame(_ endFrame: CGRect?, duration: Double, curve: Int) {
         guard let endFrame else { return }
         let screenHeight = UIScreen.main.bounds.height
         let overlap = max(0, screenHeight - endFrame.origin.y)
-        withAnimation(.easeOut(duration: max(0.18, duration))) {
-            self.height = overlap
-            self.isVisible = overlap > 24
+        let next = overlap > 24 ? overlap : 0
+        guard abs(next - height) > 0.5 || (isVisible != (next > 0)) else { return }
+        withAnimation(Self.keyboardAnimation(duration: duration, curve: curve)) {
+            self.height = next
+            self.isVisible = next > 24
+        }
+    }
+
+    /// The keyboard's own curve is a fast decelerating slide. Use the same
+    /// shape at 88% of its duration so the composer tracks the keyboard edge
+    /// instead of lagging a few frames behind it.
+    private static func keyboardAnimation(duration: Double, curve: Int) -> Animation {
+        let d = max(0.16, min(0.32, duration * 0.88))
+        switch curve {
+        case 0: return .timingCurve(0.4, 0.0, 0.2, 1.0, duration: d)
+        case 1: return .easeIn(duration: d)
+        case 2: return .easeOut(duration: d)
+        case 3: return .linear(duration: d)
+        default: return .timingCurve(0.22, 0.68, 0.30, 1.0, duration: d)
         }
     }
 }
@@ -277,7 +295,7 @@ public struct UUSAYSectionLabel: View {
 
     public var body: some View {
         Text(text)
-            .font(.footnote.weight(.medium))
+            .font(.footnote.weight(.semibold))
             .foregroundStyle(UUSAYTheme.secondaryText(scheme))
             .padding(.horizontal, UUSAYSpacing.md)
             .padding(.bottom, UUSAYSpacing.xs)
@@ -382,14 +400,16 @@ public struct UUSAYRowContent: View {
                     .frame(minHeight: UUSAYSize.icon24, alignment: .leading)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.caption)
+                        .font(.footnote)
                         .foregroundStyle(UUSAYTheme.secondaryText(scheme))
+                        .lineLimit(2)
                 }
             }
             Spacer(minLength: UUSAYSpacing.xs)
             if let value, !value.isEmpty {
                 Text(value)
                     .font(.subheadline)
+                    .monospacedDigit()
                     .foregroundStyle(UUSAYTheme.secondaryText(scheme))
                     .lineLimit(1)
                     .frame(minHeight: UUSAYSize.icon24, alignment: .center)

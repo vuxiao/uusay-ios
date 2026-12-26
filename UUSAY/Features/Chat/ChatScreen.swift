@@ -132,7 +132,11 @@ public struct ChatScreen: View {
         // with the keyboard hidden. Opt this subtree out of automatic avoidance
         // and lift the bar ourselves with a single animated inset below; the
         // scroll view still receives the bar's real height via safeAreaBar.
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        // Ignore the keyboard on every edge for this subtree. Ignoring only the
+        // bottom edge made iOS 26/27 push the top safeAreaBar upward by the
+        // status-bar inset as soon as the keyboard appeared; the composer still
+        // lifts itself explicitly via keyboardLift below.
+        .ignoresSafeArea(.keyboard)
         .onChange(of: chat.sessionId) { _, _ in
             scrollModel.scrollPosition = ScrollPosition(edge: .bottom)
             scrollModel.bottomDistance = 0

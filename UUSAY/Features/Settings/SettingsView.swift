@@ -21,24 +21,26 @@ public struct SettingsView: View {
                 // Node & Connection Identity Card (unified monochrome card language — zero clashing navy banner!)
                 UUSAYCardGroup("主机与节点") {
                     NavigationLink(value: AppDestination.agentProfile) {
-                        HStack(spacing: 14) {
-                            UUSAYPrismMark(size: 40, accent: store.prefs.accentTheme.color)
-                            VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: UUSAYSpacing.sm) {
+                            UUSAYPrismMark(size: UUSAYSize.avatar40, accent: store.prefs.accentTheme.color)
+                            VStack(alignment: .leading, spacing: UUSAYSpacing.xxs) {
                                 Text(store.activeNode?.name ?? "未连接节点")
                                     .font(.body.weight(.semibold))
                                     .foregroundStyle(.primary)
+                                    .lineLimit(1)
                                 Text(store.isOffline ? "离线模式" : "已连接 · \(store.activeModelDisplayName)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .font(.footnote)
+                                    .foregroundStyle(UUSAYTheme.secondaryText(scheme))
                                     .lineLimit(1)
                             }
-                            Spacer()
+                            Spacer(minLength: UUSAYSpacing.xs)
                             Image(systemName: "chevron.right")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(UUSAYTheme.tertiaryText(scheme))
+                                .frame(width: UUSAYSize.icon16, height: UUSAYSize.icon24)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 13)
+                        .padding(.horizontal, UUSAYSpacing.md)
+                        .padding(.vertical, UUSAYSpacing.sm)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

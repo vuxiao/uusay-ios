@@ -106,22 +106,23 @@ public struct CommandSidebarView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "exclamationmark.shield")
-                                    .font(.system(size: 16, weight: .medium))
+                                    .font(.system(size: 17, weight: .medium))
                                     .foregroundStyle(.orange)
-                                    .frame(width: 22)
+                                    .frame(width: 20)
                                 Text("待办确认")
-                                    .font(.subheadline.weight(.medium))
+                                    .font(.callout.weight(.medium))
                                     .foregroundStyle(.orange)
-                                Spacer()
+                                Spacer(minLength: UUSAYSpacing.xs)
                                 Text("\(store.pendingOutboxCount)")
-                                    .font(.caption2.weight(.bold))
+                                    .font(.caption.weight(.bold))
+                                    .monospacedDigit()
                                     .foregroundStyle(.white)
-                                    .padding(.horizontal, 7)
+                                    .padding(.horizontal, UUSAYSpacing.xs)
                                     .padding(.vertical, 2)
                                     .background(Capsule().fill(Color.orange))
                             }
-                            .padding(.horizontal, 12)
-                            .frame(height: 42)
+                            .padding(.horizontal, UUSAYSpacing.xs)
+                            .frame(height: UUSAYSize.control)
                             .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
@@ -157,13 +158,13 @@ public struct CommandSidebarView: View {
 
                     if allSessions.isEmpty {
                         Text("发出第一条消息后，对话会自动保存在这里。")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 12)
-                            .padding(.top, 12)
+                            .font(.footnote)
+                            .foregroundStyle(UUSAYTheme.secondaryText(scheme))
+                            .padding(.horizontal, UUSAYSpacing.xs)
+                            .padding(.top, UUSAYSpacing.sm)
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 8)
                 .padding(.top, 8)
                 .padding(.bottom, 16)
             }
@@ -219,12 +220,13 @@ public struct CommandSidebarView: View {
     // MARK: - Sidebar Chrome (native safe-area insets, no bespoke blur sheets)
 
     private var sidebarHeader: some View {
-        HStack(spacing: 10) {
-            UUSAYPrismMark(size: 26, accent: store.prefs.accentTheme.color)
+        HStack(spacing: UUSAYSpacing.sm) {
+            UUSAYPrismMark(size: 28, accent: store.prefs.accentTheme.color)
             Text("UUSAY")
-                .font(.title3.weight(.bold))
+                .font(.title2.weight(.bold))
+                .tracking(-0.2)
                 .foregroundStyle(.primary)
-            Spacer()
+            Spacer(minLength: UUSAYSpacing.xs)
             Button {
                 HapticsEngine.button(store.prefs, style: .light)
                 withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
@@ -232,52 +234,53 @@ public struct CommandSidebarView: View {
                 }
             } label: {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(.primary)
-                    .frame(width: 40, height: 40)
+                    .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .frame(minWidth: 44, minHeight: 44)
-            .uusayGlassCircle(interactive: true)
             .accessibilityLabel("搜索对话与工作区")
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
+        .frame(height: UUSAYSize.control)
+        .padding(.horizontal, UUSAYSpacing.md)
+        .padding(.top, UUSAYSpacing.xxs)
+        .padding(.bottom, UUSAYSpacing.xs)
     }
 
     private var sidebarDock: some View {
         // [ 新建对话 Capsule | Avatar -> Settings Direct ]
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
+        // The sidebar sits on a pure white canvas: the avatar stays a crisp
+        // borderless mark instead of a white glass disc, so no pale square/circle
+        // halo is left behind by backdrop sampling.
+        GlassEffectContainer(spacing: UUSAYSpacing.xs) {
+            HStack(spacing: UUSAYSpacing.xs) {
                 Button {
                     store.startNewChat()
                 } label: {
-                    HStack(spacing: 7) {
+                    HStack(spacing: UUSAYSpacing.xs) {
                         Image(systemName: "square.and.pencil")
                             .font(.system(size: 15, weight: .semibold))
                         Text("新建对话")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.callout.weight(.semibold))
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 18)
-                    .frame(height: 44)
+                    .frame(height: UUSAYSize.control)
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .uusayGlassCapsule(interactive: true, tint: store.prefs.accentTheme.color)
                 .accessibilityLabel("新建对话")
 
-                Spacer()
+                Spacer(minLength: UUSAYSpacing.xs)
 
-                // Avatar Orb taps straight into Settings (zero extra popover menu!)
                 Button {
                     HapticsEngine.button(store.prefs, style: .light)
                     store.showSettingsSheet = true
                 } label: {
                     ZStack(alignment: .bottomTrailing) {
-                        UUSAYPrismMark(size: 34, accent: store.prefs.accentTheme.color)
+                        UUSAYPrismMark(size: 36, accent: store.prefs.accentTheme.color)
                         Circle()
                             .fill(store.isOffline ? Color.orange : Color.green)
                             .frame(width: 9, height: 9)
@@ -286,48 +289,47 @@ public struct CommandSidebarView: View {
                                     .strokeBorder(UUSAYTheme.surfaceBackground(scheme), lineWidth: 1.5)
                             )
                     }
-                    .frame(width: 44, height: 44)
+                    .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                     .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .uusayGlassCircle(interactive: true)
                 .accessibilityLabel("打开设置")
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 6)
+            .padding(.horizontal, UUSAYSpacing.md)
+            .padding(.top, UUSAYSpacing.xxs)
+            .padding(.bottom, UUSAYSpacing.xs)
         }
     }
 
     private func historySectionHeader(_ title: String) -> some View {
         Text(title)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 4)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(UUSAYTheme.secondaryText(scheme))
+            .padding(.horizontal, UUSAYSpacing.xs)
+            .padding(.top, UUSAYSpacing.sm)
+            .padding(.bottom, UUSAYSpacing.xxs)
     }
 
     private func workspaceRow(title: String, symbol: String, isActive: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: symbol)
-                    .font(.system(size: 16, weight: isActive ? .semibold : .medium))
+                    .font(.system(size: 17, weight: isActive ? .semibold : .medium))
                     .foregroundStyle(.primary)
-                    .frame(width: 22)
+                    .frame(width: 20)
                 Text(title)
-                    .font(.subheadline.weight(isActive ? .semibold : .regular))
+                    .font(.callout.weight(isActive ? .semibold : .regular))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                Spacer()
+                Spacer(minLength: UUSAYSpacing.xs)
                 if isActive {
                     Circle()
                         .fill(store.prefs.accentTheme.color)
                         .frame(width: 6, height: 6)
                 }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 44)
+            .padding(.horizontal, UUSAYSpacing.xs)
+            .frame(height: UUSAYSize.control)
             .background(activeCapsule(isActive))
             .contentShape(Capsule())
         }
@@ -342,20 +344,20 @@ public struct CommandSidebarView: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "waveform.path.ecg")
-                    .font(.system(size: 16, weight: isActive ? .semibold : .medium))
+                    .font(.system(size: 17, weight: isActive ? .semibold : .medium))
                     .foregroundStyle(.primary)
-                    .frame(width: 22)
+                    .frame(width: 20)
                 Text("主机状态")
-                    .font(.subheadline.weight(isActive ? .semibold : .regular))
+                    .font(.callout.weight(isActive ? .semibold : .regular))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                Spacer()
+                Spacer(minLength: UUSAYSpacing.xs)
                 Circle()
                     .fill(store.isOffline ? Color.orange : (healthy ? Color.green : Color.orange))
                     .frame(width: 7, height: 7)
             }
-            .padding(.horizontal, 12)
-            .frame(height: 44)
+            .padding(.horizontal, UUSAYSpacing.xs)
+            .frame(height: UUSAYSize.control)
             .background(activeCapsule(isActive))
             .contentShape(Capsule())
         }
@@ -374,10 +376,10 @@ public struct CommandSidebarView: View {
                         .foregroundStyle(.secondary)
                 }
                 Text(store.prefs.displayTitle(for: s))
-                    .font(.subheadline.weight(isActive ? .semibold : .regular))
+                    .font(.callout.weight(isActive ? .semibold : .regular))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                Spacer(minLength: 6)
+                Spacer(minLength: UUSAYSpacing.xs)
                 if isRunning {
                     BreathingDotsView(color: store.prefs.accentTheme.color)
                 } else if isActive {
@@ -386,8 +388,8 @@ public struct CommandSidebarView: View {
                         .frame(width: 6, height: 6)
                 }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 40)
+            .padding(.horizontal, UUSAYSpacing.xs)
+            .frame(height: UUSAYSize.control)
             .background(activeCapsule(isActive))
             .contentShape(Capsule())
         }
