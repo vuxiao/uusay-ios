@@ -1,0 +1,97 @@
+name: Build UUSAY IPA
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode & SDK versions
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+          swift --version
+
+      - name: Install XcodeGen
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned Release iphoneos app
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project UUSAY.xcodeproj \
+            -scheme UUSAY \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package unsigned UUSAY.ipa
+        run: |
+          rm -rf dist UUSAY.ipa UUSAY.ipa.sha256
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/UUSAY.app dist/Payload/UUSAY.app
+          test -f dist/Payload/UUSAY.app/UUSAY
+          file dist/Payload/UUSAY.app/UUSAY
+          plutil -p dist/Payload/UUSAY.app/Info.plist
+          (cd dist && zip -qr ../UUSAY.ipa Payload)
+          shasum -a 256 UUSAY.ipa > UUSAY.ipa.sha256
+          ls -lh UUSAY.ipa
+          cat UUSAY.ipa.sha256
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UUSAY-ipa
+          path: |
+            UUSAY.ipa
+            UUSAY.ipa.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release v1.0.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHA256="$(awk '{print $1}' UUSAY.ipa.sha256)"
+          NOTES="UUSAY Native iOS 26/27 (Liquid Glass) — 未签名自签安装包
+
+          - 下载 **UUSAY.ipa** 后可用 SideStore / AltStore / Sideloadly / 轻松签 / ESign 自签安装
+          - 首次打开输入你的服务器地址与管理员口令，凭证仅加密保存在本机 iPhone Keychain 中（仓库与安装包内不含任何密钥或地址）
+          - Build commit: \`${{ github.sha }}\`
+          - SHA-256: \`${SHA256}\`"
+
+          if gh release view v1.0.0 >/dev/null 2>&1; then
+            gh release upload v1.0.0 UUSAY.ipa UUSAY.ipa.sha256 --clobber
+            gh release edit v1.0.0 --title "UUSAY Native v1.0.0 (iOS 26/27)" --notes "$NOTES"
+          else
+            gh release create v1.0.0 UUSAY.ipa UUSAY.ipa.sha256 \
+              --title "UUSAY Native v1.0.0 (iOS 26/27)" \
+              --notes "$NOTES" \
+              --target "${{ github.sha }}"
+          fi

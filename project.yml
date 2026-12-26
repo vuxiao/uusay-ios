@@ -1,0 +1,85 @@
+name: UUSAY
+options:
+  bundleIdPrefix: com.uusay
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.0"
+  generateEmptyDirectories: true
+  groupSortPosition: top
+
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    SUPPORTS_MACCATALYST: "NO"
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: "NO"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+
+targets:
+  UUSAY:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: UUSAY
+        excludes:
+          - "**/*.md"
+    settings:
+      base:
+        PRODUCT_NAME: UUSAY
+        PRODUCT_BUNDLE_IDENTIFIER: com.uusay.agent
+        INFOPLIST_FILE: UUSAY/Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: ""
+        SWIFT_EMIT_LOC_STRINGS: "NO"
+        DEVELOPMENT_LANGUAGE: zh-Hans
+        LOCALIZATION_EXPORT_SUPPORTED: "NO"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        DEAD_CODE_STRIPPING: "YES"
+        SWIFT_OPTIMIZATION_LEVEL: "-O"
+    info:
+      path: UUSAY/Resources/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleDisplayName: UUSAY
+        CFBundleExecutable: $(EXECUTABLE_NAME)
+        CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
+        CFBundleInfoDictionaryVersion: "6.0"
+        CFBundleName: $(PRODUCT_NAME)
+        CFBundlePackageType: APPL
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen: {}
+        UIRequiredDeviceCapabilities:
+          - arm64
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSMicrophoneUsageDescription: "用于将你的语音指令实时转写为文字发送给助手。"
+        NSSpeechRecognitionUsageDescription: "用于端侧离线语音识别，把你说的话转成输入文字。"
+        NSCameraUsageDescription: "用于拍照或扫描文档并发送给助手分析。"
+        NSFaceIDUsageDescription: "用于保护你的服务器连接密钥与本地操作安全。"
+        ITSAppUsesNonExemptEncryption: false
+
+schemes:
+  UUSAY:
+    build:
+      targets:
+        UUSAY: all
+    archive:
+      config: Release

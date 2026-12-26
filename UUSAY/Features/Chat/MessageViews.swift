@@ -1,0 +1,614 @@
+import AVFoundation
+import SwiftUI
+
+public struct MessageRowView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    @Binding var message: DisplayMessage
+    let messageIndex: Int
+
+    public init(message: Binding<DisplayMessage>, messageIndex: Int) {
+        self._message = message
+        self.messageIndex = messageIndex
+    }
+
+    public var body: some View {
+        if message.role == "user" {
+            userRow
+        } else if message.role == "system" {
+            Text(message.content)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 6)
+        } else {
+            assistantRow
+        }
+    }
+
+    private var userRow: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            if !message.attachedFilenames.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(message.attachedFilenames, id: \.self) { name in
+                            Label(name, systemImage: "paperclip")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                        }
+                    }
+                }
+            }
+            Text(message.content)
+                .font(.system(size: 16 * store.prefs.textScale))
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(scheme == .dark ? Color(white: 0.16) : Color(red: 0.935, green: 0.945, blue: 0.965))
+                )
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 48)
+    }
+
+    private var assistantRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Collapsible Thinking & Tool Activity Capsule (with animated dots + tappable arrow)
+            let hasWork = !message.workSteps.isEmpty || !message.subagents.isEmpty || (message.isStreaming && store.chat.showThinking)
+            if hasWork && (store.chat.showToolCalls || store.chat.showThinking || message.isStreaming) {
+                workDisclosureBar
+            }
+
+            // Inline Subagent Collaboration Cards (when expanded or running)
+            if !message.subagents.isEmpty && (message.isWorkExpanded || message.subagents.contains(where: { !$0.done })) {
+                ForEach(message.subagents) { sa in
+                    SubagentCardView(subagent: sa)
+                }
+            }
+
+            // Inline 3-choice Approval Cards
+            ForEach(message.outboxItems) { item in
+                InlineApprovalCardView(item: item)
+            }
+
+            // Assistant Content (Standard unboxed OR Bubbles)
+            if !message.content.isEmpty {
+                let rendered = VStack(alignment: .leading, spacing: 10) {
+                    ForEach(message.blocks) { block in
+                        MarkdownBlockView(block: block)
+                    }
+                }
+
+                if store.prefs.chatStyle == .bubbles {
+                    rendered
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .fill(UUSAYTheme.elevatedBackground(scheme))
+                        )
+                } else {
+                    rendered
+                }
+            }
+
+            // Mentioned server file chips (tap to jump straight into Live Code Editor)
+            if !message.mentionedFiles.isEmpty && !message.isStreaming {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(message.mentionedFiles, id: \.self) { path in
+                            Button {
+                                store.push(.editor(path: path))
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "doc.text")
+                                        .font(.caption)
+                                    Text((path as NSString).lastPathComponent)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 7)
+                                .background(
+                                    Capsule().fill(Color.primary.opacity(0.06))
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(UUSAYTheme.hairline(scheme), lineWidth: 0.75)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            // Minimal Monochrome Footer Action Bar (like Gemini/Hermes)
+            if !message.isStreaming && !message.content.isEmpty {
+                footerActions
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var workDisclosureBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                HapticsEngine.button(store.prefs, style: .soft)
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    message.isWorkExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if message.isStreaming {
+                        BreathingDotsView(color: store.prefs.accentTheme.color)
+                    } else {
+                        Image(systemName: "checkmark.circle")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Text(workSummaryText)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(message.isStreaming ? .primary : .secondary)
+                        .lineLimit(1)
+
+                    Image(systemName: message.isWorkExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if message.isWorkExpanded && !message.workSteps.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(message.workSteps) { step in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                if step.ok == nil {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: step.outboxHold ? "clock" : (step.ok == true ? "checkmark.circle.fill" : "xmark.circle.fill"))
+                                        .font(.caption)
+                                        .foregroundStyle(step.outboxHold ? .orange : (step.ok == true ? .green : .red))
+                                }
+                                Text(ChatViewModel.friendlyToolName(step.tool))
+                                    .font(.caption.weight(.semibold))
+                                if let dur = step.durationMs {
+                                    Text("\(dur)ms")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                Spacer()
+                            }
+                            if !step.argsPreview.isEmpty {
+                                Text(step.argsPreview)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(3)
+                            }
+                            if !step.outputPreview.isEmpty {
+                                Text(step.outputPreview)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(5)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color.primary.opacity(0.04))
+                        )
+                    }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+
+    private var workSummaryText: String {
+        if message.isStreaming {
+            let hint = message.statusHint.isEmpty ? "正在思考..." : message.statusHint
+            return message.elapsedSeconds > 0 ? "\(hint) · \(message.elapsedSeconds)s" : hint
+        }
+        let stepCount = message.workSteps.count
+        let sec = message.elapsedSeconds
+        if stepCount > 0 && sec > 0 {
+            return "已执行 \(stepCount) 步 · \(sec) 秒"
+        } else if stepCount > 0 {
+            return "已执行 \(stepCount) 步"
+        } else {
+            return "已思考完成"
+        }
+    }
+
+    private var footerActions: some View {
+        HStack(spacing: 14) {
+            Button {
+                UIPasteboard.general.string = message.content
+                HapticsEngine.button(store.prefs, style: .light)
+                store.showToast("已复制")
+            } label: {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("复制回复")
+
+            ShareLink(item: message.content) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+            }
+            .accessibilityLabel("分享回复")
+
+            Button {
+                let utt = AVSpeechUtterance(string: message.content)
+                utt.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+                MessageSpeechPlayer.shared.speak(utt)
+            } label: {
+                Image(systemName: "speaker.wave.2")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("朗读")
+
+            Menu {
+                Button {
+                    Task { await store.chat.forkAt(messageIndex: messageIndex, store: store) }
+                } label: {
+                    Label("创建新的分支对话", systemImage: "arrow.triangle.branch")
+                }
+                if !message.workSteps.isEmpty {
+                    Button {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                            message.isWorkExpanded.toggle()
+                        }
+                    } label: {
+                        Label(message.isWorkExpanded ? "收起执行步骤" : "查看执行步骤", systemImage: "list.bullet.rectangle")
+                    }
+                }
+                Button {
+                    Task { await store.chat.retryLast(store: store) }
+                } label: {
+                    Label("重试这一轮", systemImage: "arrow.clockwise")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+            }
+        }
+        .padding(.top, 2)
+    }
+}
+
+@MainActor
+private final class MessageSpeechPlayer {
+    static let shared = MessageSpeechPlayer()
+    private let synth = AVSpeechSynthesizer()
+    func speak(_ utterance: AVSpeechUtterance) {
+        if synth.isSpeaking {
+            synth.stopSpeaking(at: .immediate)
+        } else {
+            synth.speak(utterance)
+        }
+    }
+}
+
+// MARK: - Subagent Card
+
+private struct SubagentCardView: View {
+    let subagent: SubagentCardModel
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if !subagent.done {
+                        BreathingDotsView(color: .blue)
+                    } else {
+                        Image(systemName: subagent.ok ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.xmark")
+                            .foregroundStyle(subagent.ok ? .green : .red)
+                    }
+                    Text("\(subagent.roleZh) · \(subagent.title)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                ForEach(Array(subagent.steps.enumerated()), id: \.offset) { _, s in
+                    Text(s)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                if !subagent.summary.isEmpty || !subagent.deltaText.isEmpty {
+                    Text(subagent.summary.isEmpty ? subagent.deltaText : subagent.summary)
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                }
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.blue.opacity(0.06))
+        )
+    }
+}
+
+// MARK: - Inline 3-Option Approval Card
+
+public struct InlineApprovalCardView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    let item: OutboxItemDTO
+
+    public init(item: OutboxItemDTO) {
+        self.item = item
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: item.isPending ? "shield.lefthalf.filled" : "checkmark.shield")
+                    .foregroundStyle(item.isPending ? .orange : .secondary)
+                Text(item.isPending ? "需要你的确认" : item.statusLabel)
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(item.effectLabel)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(item.isReversible ? Color.blue : Color.orange)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill((item.isReversible ? Color.blue : Color.orange).opacity(0.12)))
+            }
+
+            Text(item.reason.isEmpty ? ChatViewModel.friendlyToolName(item.tool) : item.reason)
+                .font(.footnote)
+                .foregroundStyle(.primary)
+
+            if !item.diffPreview.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(item.diffPreview)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(8)
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(0.05))
+                )
+            }
+
+            if item.isPending {
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await store.chat.approveOutbox(item, allowSession: false, store: store) }
+                    } label: {
+                        Text("允许一次")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 36)
+                            .background(Capsule().fill(store.prefs.accentTheme.color))
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        Task { await store.chat.approveOutbox(item, allowSession: true, store: store) }
+                    } label: {
+                        Text("本对话始终")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 36)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                            .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        Task { await store.chat.rejectOutbox(item, store: store) }
+                    } label: {
+                        Text("拒绝")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 36)
+                            .background(Capsule().fill(Color.red.opacity(0.12)))
+                            .foregroundStyle(.red)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(UUSAYTheme.elevatedBackground(scheme))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(item.isPending ? Color.orange.opacity(0.35) : UUSAYTheme.hairline(scheme), lineWidth: 1)
+        )
+    }
+}
+
+// MARK: - Markdown Block Views
+
+private struct MarkdownBlockView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    let block: MarkdownBlock
+
+    var body: some View {
+        let baseSize = 16 * store.prefs.textScale
+        switch block {
+        case .heading(_, let level, let text):
+            Text(inlineAttr(text))
+                .font(.system(size: level == 1 ? baseSize + 5 : (level == 2 ? baseSize + 3 : baseSize + 1), weight: .semibold))
+                .padding(.top, 4)
+        case .paragraph(_, let text):
+            Text(inlineAttr(text))
+                .font(.system(size: baseSize))
+                .lineSpacing(4)
+                .textSelection(.enabled)
+        case .listItem(_, let marker, let text):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(marker)
+                    .font(.system(size: baseSize, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: marker == "•" ? 10 : 18, alignment: .leading)
+                Text(inlineAttr(text))
+                    .font(.system(size: baseSize))
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+            }
+        case .blockquote(_, let text):
+            HStack(spacing: 10) {
+                Capsule()
+                    .fill(store.prefs.accentTheme.color.opacity(0.55))
+                    .frame(width: 3)
+                Text(inlineAttr(text))
+                    .font(.system(size: baseSize - 0.5))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            .padding(.vertical, 2)
+        case .codeBlock(_, let lang, let code):
+            AdaptiveCodeBlockView(language: lang, code: code)
+        case .table(_, let headers, let rows):
+            MarkdownTableView(headers: headers, rows: rows)
+        case .divider:
+            Divider().padding(.vertical, 4)
+        }
+    }
+
+    private func inlineAttr(_ raw: String) -> AttributedString {
+        if let attr = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            return attr
+        }
+        return AttributedString(raw)
+    }
+}
+
+public struct AdaptiveCodeBlockView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    let language: String
+    let code: String
+
+    public init(language: String, code: String) {
+        self.language = language
+        self.code = code
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(language.isEmpty ? "代码" : language)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = code
+                    HapticsEngine.button(store.prefs, style: .light)
+                    store.showToast("已复制代码")
+                } label: {
+                    Label("复制", systemImage: "doc.on.doc")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(scheme == .dark ? Color(white: 0.14) : Color(red: 0.93, green: 0.94, blue: 0.96))
+
+            let textView = Text(code)
+                .font(.system(size: 13 * store.prefs.textScale, design: .monospaced))
+                .foregroundStyle(scheme == .dark ? Color(white: 0.92) : Color(white: 0.12))
+                .textSelection(.enabled)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if store.prefs.codeWrapLines {
+                textView
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    textView
+                }
+            }
+        }
+        .background(scheme == .dark ? Color(white: 0.08) : Color(red: 0.965, green: 0.972, blue: 0.985))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(UUSAYTheme.hairline(scheme), lineWidth: 0.75)
+        )
+    }
+}
+
+private struct MarkdownTableView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    let headers: [String]
+    let rows: [[String]]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 16) {
+                    ForEach(Array(headers.enumerated()), id: \.offset) { _, h in
+                        Text(h)
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minWidth: 88, alignment: .leading)
+                    }
+                }
+                .padding(.vertical, 8)
+                Divider()
+                ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
+                    HStack(spacing: 16) {
+                        ForEach(Array(headers.indices), id: \.self) { cIdx in
+                            Text(cIdx < row.count ? row[cIdx] : "")
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .frame(minWidth: 88, alignment: .leading)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                    if rIdx < rows.count - 1 {
+                        Divider().opacity(0.6)
+                    }
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+}

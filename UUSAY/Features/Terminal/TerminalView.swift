@@ -1,0 +1,223 @@
+import SwiftUI
+
+public struct TerminalView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+
+    @State private var commandText = ""
+    @State private var isRunning = false
+    @State private var historyCursor: Int?
+    @FocusState private var isCommandFocused: Bool
+
+    private let quickCommands = ["ls -la", "df -h", "free -h", "systemctl status uusay-* --no-pager", "uptime"]
+
+    public init() {}
+
+    public var body: some View {
+        ZStack {
+            UUSAYTheme.surfaceBackground(scheme)
+                .ignoresSafeArea()
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        if store.terminalEntries.isEmpty {
+                            VStack(spacing: 10) {
+                                Image(systemName: "apple.terminal")
+                                    .font(.system(size: 36, weight: .light))
+                                    .foregroundStyle(.secondary)
+                                Text("主机操控台已就绪")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                Text("当前目录：\(store.terminalCwd)")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 90)
+                        } else {
+                            ForEach(store.terminalEntries) { entry in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 6) {
+                                        Text(entry.cwd)
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .foregroundStyle(store.prefs.accentTheme.color)
+                                        Text("$")
+                                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                        Text(entry.command)
+                                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(.primary)
+                                            .textSelection(.enabled)
+                                        Spacer()
+                                        Text("\(entry.durationMs)ms")
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(entry.exitOk ? Color.secondary : Color.red)
+                                    }
+                                    if !entry.output.isEmpty {
+                                        Text(entry.output)
+                                            .font(.system(size: 12.5 * store.prefs.textScale, design: .monospaced))
+                                            .foregroundStyle(entry.exitOk ? Color.primary.opacity(0.88) : Color.red)
+                                            .textSelection(.enabled)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    Divider().opacity(0.45)
+                                }
+                                .id(entry.id)
+                            }
+                        }
+                        Color.clear.frame(height: 12).id("term-bottom")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
+                .onChange(of: store.terminalEntries.count) { _, _ in
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        proxy.scrollTo("term-bottom", anchor: .bottom)
+                    }
+                }
+                .safeAreaBar(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 8) {
+                        // Quick Commands Strip
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(quickCommands, id: \.self) { cmd in
+                                    Button {
+                                        commandText = cmd
+                                        Task { await runCommand() }
+                                    } label: {
+                                        Text(cmd)
+                                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                            .foregroundStyle(.primary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .uusayGlassCapsule(interactive: true)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                        }
+
+                        // Command Input Bar
+                        HStack(spacing: 8) {
+                            Text(store.terminalScriptMode ? "SH" : "$")
+                                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                                .foregroundStyle(store.prefs.accentTheme.color)
+                                .padding(.leading, 8)
+
+                            TextField(
+                                store.terminalScriptMode ? "输入多行脚本..." : "输入命令（如 ls -la）",
+                                text: $commandText,
+                                axis: store.terminalScriptMode ? .vertical : .horizontal
+                            )
+                            .lineLimit(store.terminalScriptMode ? 1...5 : 1...1)
+                            .font(.system(size: 14, design: .monospaced))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($isCommandFocused)
+                            .submitLabel(.send)
+                            .onSubmit {
+                                if !store.terminalScriptMode {
+                                    Task { await runCommand() }
+                                }
+                            }
+
+                            Button {
+                                Task { await runCommand() }
+                            } label: {
+                                Group {
+                                    if isRunning {
+                                        ProgressView().controlSize(.small)
+                                    } else {
+                                        Image(systemName: "arrow.up")
+                                            .font(.system(size: 15, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                }
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(store.prefs.accentTheme.color))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isRunning || commandText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .uusayGlassRect(cornerRadius: 24, interactive: false)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 6)
+                    }
+                }
+            }
+        }
+        .navigationTitle("操控台")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    store.terminalScriptMode.toggle()
+                } label: {
+                    Image(systemName: store.terminalScriptMode ? "text.alignleft" : "chevron.right.square")
+                }
+                .accessibilityLabel(store.terminalScriptMode ? "切回单行命令" : "切换到脚本模式")
+
+                if !store.terminalHistory.isEmpty {
+                    Menu {
+                        ForEach(store.terminalHistory.prefix(12), id: \.self) { h in
+                            Button(h) { commandText = h }
+                        }
+                    } label: {
+                        Image(systemName: "clock.arrow.circlepath")
+                    }
+                }
+
+                Button {
+                    store.terminalEntries.removeAll()
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .accessibilityLabel("清屏")
+            }
+        }
+    }
+
+    private func runCommand() async {
+        guard let api = store.api else { return }
+        let cmd = commandText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cmd.isEmpty, !isRunning else { return }
+
+        commandText = ""
+        isRunning = true
+        historyCursor = nil
+        if store.terminalHistory.first != cmd {
+            store.terminalHistory.insert(cmd, at: 0)
+            if store.terminalHistory.count > 40 { store.terminalHistory.removeLast() }
+        }
+        HapticsEngine.button(store.prefs, style: .light)
+        defer { isRunning = false }
+
+        do {
+            let resp = try await api.execTerminal(command: cmd, cwd: store.terminalCwd)
+            store.terminalEntries.append(TerminalEntry(
+                command: cmd,
+                cwd: store.terminalCwd,
+                output: resp.output,
+                exitOk: resp.exitOk,
+                durationMs: resp.durationMs
+            ))
+            store.terminalCwd = resp.cwd
+        } catch {
+            store.terminalEntries.append(TerminalEntry(
+                command: cmd,
+                cwd: store.terminalCwd,
+                output: error.localizedDescription,
+                exitOk: false,
+                durationMs: 0
+            ))
+        }
+    }
+}

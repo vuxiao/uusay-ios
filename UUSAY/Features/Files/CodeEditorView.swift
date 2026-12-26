@@ -1,0 +1,247 @@
+import SwiftUI
+import UIKit
+
+public struct CodeEditorView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    let filePath: String
+
+    @State private var content = ""
+    @State private var originalContent = ""
+    @State private var sha256 = ""
+    @State private var modeOctal = ""
+    @State private var fileSize: UInt64 = 0
+    @State private var isWritable = true
+    @State private var isBinary = false
+    @State private var imageData: Data?
+    @State private var isLoading = true
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+    @State private var showConflictAlert = false
+    @State private var showDeleteConfirm = false
+    @State private var exportURL: URL?
+
+    public init(filePath: String) {
+        self.filePath = filePath
+    }
+
+    private var isDirty: Bool { content != originalContent }
+
+    private var lineCount: Int {
+        content.isEmpty ? 1 : content.components(separatedBy: "\n").count
+    }
+
+    private var fileName: String {
+        (filePath as NSString).lastPathComponent
+    }
+
+    private var isImageFile: Bool {
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        return ["png", "jpg", "jpeg", "gif", "webp", "heic", "bmp"].contains(ext)
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            if isLoading {
+                Spacer()
+                ProgressView("读取文件中...")
+                Spacer()
+            } else if let errorMessage {
+                ContentUnavailableView("无法打开文件", systemImage: "exclamationmark.triangle", description: Text(errorMessage))
+            } else if let imageData, let uiImg = UIImage(data: imageData) {
+                ScrollView([.horizontal, .vertical]) {
+                    Image(uiImage: uiImg)
+                        .resizable()
+                        .scaledToFit()
+                        .padding()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if isBinary {
+                ContentUnavailableView("二进制文件", systemImage: "doc.zipper", description: Text("该文件不支持文本编辑，你可以导出保存到手机。"))
+            } else {
+                TextEditor(text: $content)
+                    .font(.system(size: 13.5 * store.prefs.textScale, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .disabled(!isWritable)
+                    .padding(.horizontal, 8)
+                    .scrollContentBackground(.hidden)
+                    .background(UUSAYTheme.surfaceBackground(scheme))
+            }
+
+            Divider().opacity(0.5)
+
+            // Bottom meta status bar
+            HStack(spacing: 10) {
+                if isDirty {
+                    Circle().fill(Color.orange).frame(width: 7, height: 7)
+                }
+                Text(filePath)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                if !isBinary && imageData == nil {
+                    Text("\(lineCount) 行 · \(modeOctal)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.tertiary)
+                } else {
+                    Text(ByteFormatter.format(fileSize))
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(UUSAYTheme.elevatedBackground(scheme))
+        }
+        .navigationTitle(isDirty ? "\(fileName) •" : fileName)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let exportURL {
+                    ShareLink(item: exportURL) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                }
+                Menu {
+                    if let api = store.api, !isBinary && imageData == nil {
+                        Button {
+                            Task {
+                                let data = content.data(using: .utf8) ?? Data()
+                                writeTempExport(data: data)
+                            }
+                            _ = api
+                        } label: {
+                            Label("准备导出分享", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                    Button {
+                        store.prefs.codeWrapLines.toggle()
+                    } label: {
+                        Label(store.prefs.codeWrapLines ? "代码块关闭自动换行" : "代码块开启自动换行", systemImage: "text.word.spacing")
+                    }
+                    if isWritable {
+                        Divider()
+                        Button(role: .destructive) {
+                            showDeleteConfirm = true
+                        } label: {
+                            Label("删除文件", systemImage: "trash")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                if !isBinary && imageData == nil && isWritable {
+                    Button {
+                        Task { await save(force: false) }
+                    } label: {
+                        if isSaving {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("保存")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(!isDirty || isSaving)
+                }
+            }
+        }
+        .alert("检测到内容冲突", isPresented: $showConflictAlert) {
+            Button("取消", role: .cancel) {}
+            Button("重新加载") { Task { await load() } }
+            Button("强制覆盖", role: .destructive) { Task { await save(force: true) } }
+        } message: {
+            Text("该文件在你编辑期间已被其他操作修改。要丢弃本地修改重新加载，还是强制覆盖写入？")
+        }
+        .confirmationDialog("确认删除 \(fileName)？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("删除文件", role: .destructive) {
+                Task { await deleteNow() }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard let api = store.api else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        if isImageFile {
+            do {
+                let data = try await api.downloadFile(path: filePath)
+                imageData = data
+                fileSize = UInt64(data.count)
+                writeTempExport(data: data)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            return
+        }
+
+        do {
+            let resp = try await api.readFile(path: filePath)
+            content = resp.content
+            originalContent = resp.content
+            sha256 = resp.sha256
+            modeOctal = resp.modeOctal
+            fileSize = resp.size
+            isWritable = resp.writable
+            isBinary = resp.isBinary
+            if resp.isBinary {
+                if let raw = try? await api.downloadFile(path: filePath) {
+                    writeTempExport(data: raw)
+                }
+            } else {
+                writeTempExport(data: resp.content.data(using: .utf8) ?? Data())
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func save(force: Bool) async {
+        guard let api = store.api else { return }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let res = try await api.writeFile(
+                path: filePath,
+                content: content,
+                expectedSHA256: force ? nil : sha256,
+                force: force
+            )
+            originalContent = content
+            if let newSha = res.sha256 { sha256 = newSha }
+            HapticsEngine.replyDone(store.prefs)
+            store.showToast("已保存 \(fileName)")
+        } catch APIError.conflict {
+            showConflictAlert = true
+        } catch {
+            store.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func deleteNow() async {
+        guard let api = store.api else { return }
+        do {
+            try await api.deleteFile(path: filePath)
+            store.showToast("已删除 \(fileName)")
+            dismiss()
+        } catch {
+            store.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func writeTempExport(data: Data) {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+        if (try? data.write(to: tmp, options: .atomic)) != nil {
+            exportURL = tmp
+        }
+    }
+}
