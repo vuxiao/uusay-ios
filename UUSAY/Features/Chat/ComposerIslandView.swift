@@ -1084,6 +1084,7 @@ private struct MicHoldControl: UIViewRepresentable {
     let onEnded: () -> Void
     let onCancelled: () -> Void
 
+    @MainActor
     final class Coordinator: NSObject {
         var parent: MicHoldControl
         var startY: CGFloat = 0

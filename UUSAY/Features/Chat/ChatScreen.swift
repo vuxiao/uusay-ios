@@ -404,6 +404,17 @@ public struct ChatScreen: View {
         }
     }
 
+    private var loadingSessionView: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.regular)
+            Text("正在加载对话…")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     // MARK: - Bottom Safe-Area Bar (scroll orb overlay + composer)
 
     private func bottomChrome(proxy: ScrollViewProxy) -> some View {
