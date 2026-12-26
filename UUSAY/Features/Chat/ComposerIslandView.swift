@@ -38,21 +38,23 @@ public struct ComposerIslandView: View {
     @State private var permissionPickerPresented = false
     @State private var restoreFocusAfterPermission = false
 
-    // Press-and-hold voice gesture state (UIKit pan recognizer survives row swaps).
+    // Press-and-hold voice gesture state (UIKit long-press recognizer survives row swaps).
     @State private var holdStartedTask: Task<Void, Never>?
     @State private var holdStartInFlight = false
     @State private var pendingHoldRelease = false
     @State private var isMicTouchDown = false
     @State private var holdTriggered = false
     @State private var voiceFlowActive = false
+    @State private var isFinalizingVoice = false
 
     public init(isInputFocused: FocusState<Bool>.Binding, isPlusExpanded: Binding<Bool>) {
         self._isInputFocused = isInputFocused
         self._isPlusExpanded = isPlusExpanded
     }
 
-    private static var revealSpring: Animation { UUSAYMotion.reveal }
-    private static var contentSpring: Animation { UUSAYMotion.standard }
+    // One shared curve for width/tray/voice transitions: mixing two springs caused
+    // the island to wobble when the keyboard was already up.
+    private static var contentSpring: Animation { .snappy(duration: 0.26, extraBounce: 0) }
     private static let shellRadius: CGFloat = UUSAYRadius.xl
     // Exact natural height of the tray: 64 tile + 12 + 44 chip row + 12 + 0.6
     // divider + 12 spacing + 12 top + 8 bottom.
@@ -73,8 +75,17 @@ public struct ComposerIslandView: View {
 
     /// Idle = short capsule (+ / text / mic). Focus, draft text, attachments,
     /// editing, streaming or the + tray reveal the wider permission/send controls.
+    /// Voice mode deliberately does NOT change the horizontal shell width, so
+    /// pressing the mic never shifts the control out from under the finger.
     private var showsExpandedControls: Bool {
-        isInputFocused || store.chat.isEditing || canSend || isPlusExpanded || store.chat.isStreaming || store.voice.isRecording || voiceFlowActive || keepControlsExpanded || permissionPickerPresented
+        isInputFocused || store.chat.isEditing || canSend || isPlusExpanded || store.chat.isStreaming || keepControlsExpanded || permissionPickerPresented
+    }
+
+    /// Visible voice surface includes the preparation window (touch-down, touch
+    /// timer, permission/startup). It appears immediately on press instead of
+    /// waiting for `isRecording`, so the gesture never feels dead.
+    private var isVoiceSessionActive: Bool {
+        voiceFlowActive || isFinalizingVoice || store.voice.isRecording
     }
 
     public var body: some View {
@@ -99,21 +110,21 @@ public struct ComposerIslandView: View {
 
             // Voice mode extends the same island upward with a slim status strip.
             voiceStatusStrip
-                .frame(height: store.voice.isRecording ? Self.voiceStatusHeight : 0, alignment: .bottom)
+                .frame(height: isVoiceSessionActive ? Self.voiceStatusHeight : 0, alignment: .bottom)
                 .clipped()
-                .opacity(store.voice.isRecording ? 1 : 0)
+                .opacity(isVoiceSessionActive ? 1 : 0)
                 .allowsHitTesting(false)
-                .accessibilityHidden(!store.voice.isRecording)
+                .accessibilityHidden(!isVoiceSessionActive)
 
             // Attachment Thumbnail Preview Strip
             if !chat.attachments.isEmpty {
                 attachmentStrip
             }
 
-            // The normal row remains mounted underneath while recording, so the
-            // UIKit pan recognizer on the mic keeps receiving move/end events even
-            // after the voice row appears on top. This is what makes release-to-send
-            // and slide-up cancel reliable.
+            // The normal row remains mounted and interactive underneath while
+            // recording, so the UIKit long-press recognizer on the mic keeps
+            // receiving move/end events even after the voice row appears on top.
+            // This is what makes release-to-send and slide-up cancel reliable.
             inputRow
         }
         .uusayGlassRect(cornerRadius: Self.shellRadius, interactive: false)
@@ -122,11 +133,24 @@ public struct ComposerIslandView: View {
         .padding(.bottom, UUSAYSpacing.xs)
         .animation(Self.contentSpring, value: showsExpandedControls)
         .animation(Self.contentSpring, value: chat.attachments.count)
-        .animation(Self.contentSpring, value: store.voice.isRecording)
+        .animation(Self.contentSpring, value: isVoiceSessionActive)
         .onChange(of: store.voice.isRecording) { _, recording in
-            if !recording, !holdStartInFlight, !isMicTouchDown {
+            if !recording, !holdStartInFlight, !isMicTouchDown, !isFinalizingVoice {
                 voiceFlowActive = false
             }
+        }
+        .onChange(of: store.voice.errorMessage) { _, message in
+            guard let message, !message.isEmpty, !holdStartInFlight else { return }
+            store.voice.errorMessage = nil
+            holdStartedTask?.cancel()
+            holdStartedTask = nil
+            holdTriggered = false
+            pendingHoldRelease = false
+            isMicTouchDown = false
+            isFinalizingVoice = false
+            voiceFlowActive = false
+            if store.voice.isRecording { store.voice.cancel() }
+            store.showToast(message, isError: true)
         }
         .onChange(of: permissionPickerPresented) { _, presented in
             if !presented, restoreFocusAfterPermission {
@@ -242,10 +266,14 @@ public struct ComposerIslandView: View {
 
     private var inputRow: some View {
         ZStack(alignment: .trailing) {
+            // Keep the normal row fully interactive underneath while recording:
+            // disabling hit testing here would cancel the in-flight UIKit gesture
+            // on the mic the moment voice UI appears. The voice row on top wins
+            // new touches, while the active mic gesture keeps receiving move/end.
             normalInputRow
-                .opacity(store.voice.isRecording ? 0 : 1)
-                .accessibilityHidden(store.voice.isRecording)
-            if store.voice.isRecording {
+                .opacity(isVoiceSessionActive ? 0 : 1)
+                .accessibilityHidden(isVoiceSessionActive)
+            if isVoiceSessionActive {
                 voiceRecordingRow
                     .transition(.opacity)
             }
@@ -289,9 +317,11 @@ public struct ComposerIslandView: View {
 
             if showsExpandedControls && !chat.isEditing {
                 permissionChip
+                    // Grow out of the trailing side of the input row (the same
+                    // direction the shell expands), never up from the bottom edge.
                     .transition(.asymmetric(
-                        insertion: .scale(scale: 0.86, anchor: .bottomTrailing).combined(with: .opacity),
-                        removal: .opacity
+                        insertion: .scale(scale: 0.55, anchor: UnitPoint(x: 1, y: 0.5)).combined(with: .opacity),
+                        removal: .scale(scale: 0.75, anchor: UnitPoint(x: 1, y: 0.5)).combined(with: .opacity)
                     ))
                     .padding(.trailing, UUSAYSpacing.xxs)
             }
@@ -540,23 +570,20 @@ public struct ComposerIslandView: View {
     // MARK: - Action Orbs & Dual-Mode Mic (Tap OR Press-and-Hold + Slide-Up Cancel)
 
     private var micControlButton: some View {
-        ZStack {
-            Image(systemName: "mic")
-                .font(.system(size: UUSAYSize.icon16, weight: .medium))
-                .foregroundStyle(.primary)
-            MicHoldGestureView(
-                onBegan: micTouchBegan,
-                onMoved: micTouchMoved,
-                onEnded: micTouchEnded,
-                onCancelled: micTouchCancelled
-            )
-            .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-        }
+        // A single UIKit control draws the mic AND owns the gesture. Putting a
+        // transparent recognizer under/over a SwiftUI Image inside a glassEffect
+        // was fragile; a real UIView on top always receives the touch.
+        MicHoldControl(
+            onBegan: micTouchBegan,
+            onMoved: micTouchMoved,
+            onEnded: micTouchEnded,
+            onCancelled: micTouchCancelled
+        )
         .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-        .contentShape(Circle())
+        .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("轻点听写或按住说话")
+        .accessibilityLabel("轻点听写，按住说话，松开发送，上滑取消")
         .accessibilityAction {
             Task { await startTapVoice() }
         }
@@ -630,11 +657,7 @@ public struct ComposerIslandView: View {
             Circle()
                 .fill(canceling ? Color.red : store.prefs.accentTheme.color)
                 .frame(width: 6, height: 6)
-            Text(
-                store.voice.isHoldMode
-                    ? (canceling ? "松开取消" : "松开发送 · 上滑取消")
-                    : "正在聆听，完成后点确认"
-            )
+            Text(voiceStatusText)
             .font(.caption2.weight(.medium))
             .foregroundStyle(canceling ? Color.red : Color.secondary)
             .lineLimit(1)
@@ -647,15 +670,21 @@ public struct ComposerIslandView: View {
 
     // MARK: - Voice Recording Row (same shell, same row, same 48pt height)
 
+    private var voiceStatusText: String {
+        let canceling = store.voice.isCancelingHold
+        if canceling { return "松开取消" }
+        if !store.voice.isRecording { return "正在准备语音输入…" }
+        return store.voice.isHoldMode ? "松开发送 · 上滑取消" : "正在聆听，完成后点确认"
+    }
+
     private var voiceRecordingRow: some View {
         let canceling = store.voice.isCancelingHold
         let barColor: Color = canceling ? .red : store.prefs.accentTheme.color
+        let ready = store.voice.isRecording
         return HStack(spacing: 8) {
             Button {
                 HapticsEngine.voice(store.prefs)
-                store.voice.cancel()
-                store.voice.isCancelingHold = false
-                voiceFlowActive = false
+                cancelVoiceSession(showToast: false)
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 14, weight: .semibold))
@@ -681,9 +710,11 @@ public struct ComposerIslandView: View {
                 .clipped()
 
                 Text(
-                    store.voice.transcript.isEmpty
-                        ? (store.voice.isHoldMode ? "正在说话…" : "正在聆听…")
-                        : store.voice.transcript
+                    !ready
+                        ? "正在准备…"
+                        : (store.voice.transcript.isEmpty
+                            ? (store.voice.isHoldMode ? "正在说话…" : "正在聆听…")
+                            : store.voice.transcript)
                 )
                 .font(.system(size: 15 * store.prefs.textScale))
                 .foregroundStyle(store.voice.transcript.isEmpty ? .secondary : .primary)
@@ -876,14 +907,14 @@ public struct ComposerIslandView: View {
 
     private func togglePlus() {
         HapticsEngine.button(store.prefs, style: .light)
-        withAnimation(Self.revealSpring) {
+        withAnimation(Self.contentSpring) {
             isPlusExpanded.toggle()
         }
     }
 
     private func closePlus() {
         guard isPlusExpanded else { return }
-        withAnimation(Self.revealSpring) {
+        withAnimation(Self.contentSpring) {
             isPlusExpanded = false
         }
     }
@@ -891,14 +922,16 @@ public struct ComposerIslandView: View {
     // MARK: - Voice State Machine (touch down → hold → release / slide cancel)
 
     private func micTouchBegan() {
-        guard !store.voice.isRecording, !holdStartInFlight else { return }
+        guard !store.voice.isRecording, !isFinalizingVoice, !holdStartInFlight else { return }
         isMicTouchDown = true
         holdTriggered = false
         pendingHoldRelease = false
+        // Show the voice surface immediately — feedback starts on touch-down,
+        // not after permission checks / audio engine startup finish.
         voiceFlowActive = true
         holdStartedTask?.cancel()
         holdStartedTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(280))
+            try? await Task.sleep(for: .milliseconds(240))
             guard !Task.isCancelled, isMicTouchDown else { return }
             holdTriggered = true
             HapticsEngine.voice(store.prefs)
@@ -907,7 +940,9 @@ public struct ComposerIslandView: View {
     }
 
     private func micTouchMoved(_ translationY: CGFloat) {
-        guard store.voice.isRecording, store.voice.isHoldMode else { return }
+        guard isMicTouchDown else { return }
+        let holdMode = holdTriggered || store.voice.isHoldMode
+        guard holdMode else { return }
         let canceling = translationY < -56
         if canceling != store.voice.isCancelingHold {
             withAnimation(UUSAYMotion.quick) {
@@ -931,17 +966,16 @@ public struct ComposerIslandView: View {
             }
             if store.voice.isRecording {
                 if store.voice.isCancelingHold {
-                    store.voice.cancel()
-                    store.voice.isCancelingHold = false
-                    voiceFlowActive = false
-                    store.showToast("已取消语音")
+                    cancelVoiceSession(showToast: true)
                 } else {
                     finishVoice(forceAutoSend: true)
                 }
-            } else {
+            } else if !isFinalizingVoice {
                 pendingHoldRelease = true
+                voiceFlowActive = false
             }
         } else {
+            // Short tap = tap-to-dictate mode.
             Task { await startTapVoice() }
         }
     }
@@ -953,19 +987,35 @@ public struct ComposerIslandView: View {
         holdTriggered = false
         pendingHoldRelease = false
         if store.voice.isRecording {
-            store.voice.cancel()
-            store.voice.isCancelingHold = false
-            store.showToast("已取消语音")
-        }
-        if !holdStartInFlight {
+            cancelVoiceSession(showToast: true)
+        } else if !holdStartInFlight {
             voiceFlowActive = false
         }
     }
 
+    private func cancelVoiceSession(showToast: Bool) {
+        holdStartedTask?.cancel()
+        holdStartedTask = nil
+        holdTriggered = false
+        pendingHoldRelease = false
+        isMicTouchDown = false
+        isFinalizingVoice = false
+        if store.voice.isRecording || voiceFlowActive {
+            store.voice.cancel()
+        }
+        store.voice.isCancelingHold = false
+        voiceFlowActive = false
+        if showToast { store.showToast("已取消语音") }
+    }
+
     private func startTapVoice() async {
+        guard !isFinalizingVoice else { return }
         voiceFlowActive = true
         HapticsEngine.voice(store.prefs)
         await beginVoice(holdMode: false)
+        if !store.voice.isRecording, !holdStartInFlight {
+            voiceFlowActive = false
+        }
     }
 
     private func beginVoice(holdMode: Bool) async {
@@ -978,6 +1028,7 @@ public struct ComposerIslandView: View {
             pendingHoldRelease = false
             voiceFlowActive = false
             if let err = store.voice.errorMessage {
+                store.voice.errorMessage = nil
                 store.showToast(err, isError: true)
             }
             return
@@ -988,59 +1039,62 @@ public struct ComposerIslandView: View {
             pendingHoldRelease = false
             guard store.voice.isHoldMode else { return }
             if store.voice.isCancelingHold {
-                store.voice.cancel()
-                store.voice.isCancelingHold = false
-                voiceFlowActive = false
-                store.showToast("已取消语音")
-            } else if !store.voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                finishVoice(forceAutoSend: true)
+                cancelVoiceSession(showToast: true)
             } else {
-                store.voice.cancel()
-                voiceFlowActive = false
+                finishVoice(forceAutoSend: true)
             }
         }
     }
 
     private func finishVoice(forceAutoSend: Bool) {
-        let text = store.voice.stop()
-        store.voice.isCancelingHold = false
-        voiceFlowActive = false
-        if text.isEmpty {
-            if forceAutoSend {
-                store.showToast("没有识别到语音内容", isError: true)
+        guard !isFinalizingVoice else { return }
+        isFinalizingVoice = true
+        Task { @MainActor in
+            // Let the recognizer flush the last words before collecting text;
+            // immediately cancelling here used to drop the tail of short utterances.
+            let text = await store.voice.stopAndCollect()
+            isFinalizingVoice = false
+            store.voice.isCancelingHold = false
+            voiceFlowActive = false
+            if text.isEmpty {
+                if forceAutoSend {
+                    store.showToast("没有识别到语音内容", isError: true)
+                }
+                return
             }
-            return
-        }
-        let cur = store.chat.inputText
-        store.chat.inputText = cur.isEmpty ? text : "\(cur) \(text)"
-        if forceAutoSend || store.prefs.voiceAutoSend {
-            Task { await store.chat.send(store: store) }
-        } else {
-            isInputFocused = true
+            let cur = store.chat.inputText
+            store.chat.inputText = cur.isEmpty ? text : "\(cur) \(text)"
+            if forceAutoSend || store.prefs.voiceAutoSend {
+                Task { await store.chat.send(store: store) }
+            } else {
+                isInputFocused = true
+            }
         }
     }
 
 }
 
-/// UIKit long-press recognizer with zero minimum duration is attached to the
-/// always-mounted normal mic slot. Unlike a pan recognizer (which waits for
-/// movement), this fires `.began` immediately on touch-down, keeps reporting
-/// movement/ended after the voice row replaces the visible row, and never loses
-/// the release event to a SwiftUI view swap.
-private struct MicHoldGestureView: UIViewRepresentable {
+/// A real UIKit control for the mic button: it draws the SF Symbol and owns an
+/// eager long-press recognizer. Keeping the touch target itself as a UIView (on
+/// top, with nothing covering it) removes the SwiftUI hit-testing fragility of
+/// the previous transparent-overlay approach.
+private struct MicHoldControl: UIViewRepresentable {
     let onBegan: () -> Void
     let onMoved: (CGFloat) -> Void
     let onEnded: () -> Void
     let onCancelled: () -> Void
 
     final class Coordinator: NSObject {
-        var parent: MicHoldGestureView
+        var parent: MicHoldControl
         var startY: CGFloat = 0
 
-        init(_ parent: MicHoldGestureView) { self.parent = parent }
+        init(_ parent: MicHoldControl) { self.parent = parent }
 
         @objc func handlePress(_ recognizer: UILongPressGestureRecognizer) {
-            let location = recognizer.location(in: recognizer.view)
+            // Use window coordinates: dismissing the keyboard moves the composer
+            // (and this view) down while the finger stays put. View-local coordinates
+            // would suddenly shift by hundreds of points and falsely trigger cancel.
+            let location = recognizer.location(in: nil)
             switch recognizer.state {
             case .began:
                 startY = location.y
@@ -1060,17 +1114,33 @@ private struct MicHoldGestureView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.backgroundColor = .clear
-        view.isOpaque = false
+        let container = UIView()
+        container.backgroundColor = .clear
+        container.isOpaque = false
+        container.isUserInteractionEnabled = true
+
+        let config = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+        let imageView = UIImageView(image: UIImage(systemName: "mic", withConfiguration: config))
+        imageView.tintColor = .label
+        imageView.contentMode = .center
+        imageView.isUserInteractionEnabled = false
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(imageView)
+        NSLayoutConstraint.activate([
+            imageView.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            imageView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            imageView.widthAnchor.constraint(equalToConstant: 44),
+            imageView.heightAnchor.constraint(equalToConstant: 44)
+        ])
+
         let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePress(_:)))
-        press.minimumPressDuration = 0
-        press.allowableMovement = .greatestFiniteMagnitude
-        press.cancelsTouchesInView = false
+        press.minimumPressDuration = 0.01
+        press.allowableMovement = 10_000
+        press.cancelsTouchesInView = true
         press.delaysTouchesBegan = false
         press.delaysTouchesEnded = false
-        view.addGestureRecognizer(press)
-        return view
+        container.addGestureRecognizer(press)
+        return container
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {

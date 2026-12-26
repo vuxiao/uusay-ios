@@ -40,10 +40,10 @@ private final class VoiceSessionBridge: @unchecked Sendable {
         let engine = AVAudioEngine()
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        // 端侧识别可用时优先本地离线识别（更稳、更私密、少一圈网络延迟），否则才走在线识别。
-        // 旧逻辑在 supportsOnDeviceRecognition 为 true 时反而把 requiresOnDeviceRecognition 写成 false，
-        // 让这段判断成了死代码。
-        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        // 不强制端侧识别：部分 zh-CN 机型/地区尚未下载离线识别资源时，
+        // requiresOnDeviceRecognition = true 会让任务立即以 kAFAssistantError 失败，
+        // 表现为录音条一闪而过甚至完全没有语音输入。让系统自行选择端侧或在线路径。
+        request.requiresOnDeviceRecognition = false
         request.addsPunctuation = true
 
         let inputNode = engine.inputNode
@@ -84,6 +84,24 @@ private final class VoiceSessionBridge: @unchecked Sendable {
         self.recognitionRequest = request
         self.recognitionTask = task
         lock.unlock()
+    }
+
+    /// 结束音频输入但保留识别任务与音频会话，等待系统把最终识别结果回调完。
+    func endInput() {
+        lock.lock()
+        let engine = audioEngine
+        let request = recognitionRequest
+        audioEngine = nil
+        recognitionRequest = nil
+        lock.unlock()
+
+        if let engine {
+            engine.inputNode.removeTap(onBus: 0)
+            if engine.isRunning {
+                engine.stop()
+            }
+        }
+        request?.endAudio()
     }
 
     func stop(endAudio: Bool) {
@@ -128,6 +146,8 @@ public final class VoiceDictationEngine {
 
     private let bridge = VoiceSessionBridge()
     private var startGeneration: UInt64 = 0
+    private var isUserEnding = false
+    private var receivedFinal = false
 
     public init() {}
 
@@ -143,6 +163,8 @@ public final class VoiceDictationEngine {
         autoCommittedText = nil
         isCancelingHold = false
         isHoldMode = holdMode
+        isUserEnding = false
+        receivedFinal = false
 
         let speechStatus = await VoiceSessionBridge.requestSpeechAuthorization()
         guard gen == startGeneration else { return false }
@@ -185,8 +207,13 @@ public final class VoiceDictationEngine {
                             self.transcript = text
                         }
                         if isFinal || errText != nil {
-                            if let errText, self.transcript.isEmpty, self.isRecording {
+                            if let errText, self.transcript.isEmpty {
                                 self.errorMessage = errText
+                            }
+                            if self.isUserEnding {
+                                // 用户已松手，这里等最后几个字收尾，由 stopAndCollect 统一交回。
+                                self.receivedFinal = true
+                                return
                             }
                             // 能走到这里说明不是用户主动 stop()/cancel()（那会推进 startGeneration，
                             // 上面 guard 已拦掉旧回调），属于识别服务自行收尾：把已有文字自动交回输入框。
@@ -210,13 +237,63 @@ public final class VoiceDictationEngine {
 
     public func stop() -> String {
         startGeneration &+= 1
+        isUserEnding = false
+        receivedFinal = false
         let final = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         resetState(endAudio: true)
         return final
     }
 
+    /// 松开手/点完成时使用：先结束音频输入，但**不立刻取消识别任务**，
+    /// 等系统把最后几个字的结果回调回来（或最多 650ms），再统一收尾。
+    /// 旧实现同步 stop 会抢先推进 generation，把最后一段识别结果直接丢弃，
+    /// 导致长按说完松手时经常没有文字、像是没反应。
+    public func stopAndCollect() async -> String {
+        guard isRecording else {
+            let final = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            startGeneration &+= 1
+            isUserEnding = false
+            receivedFinal = false
+            autoCommittedText = nil
+            resetState(endAudio: false)
+            return final
+        }
+        isUserEnding = true
+        receivedFinal = false
+        let gen = startGeneration
+        // End input only: keep the recognition task and audio session alive long
+        // enough to flush the final result, then resetState deactivates cleanly.
+        bridge.endInput()
+
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(650))
+        var lastText = transcript
+        var stableTicks = 0
+        while ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(45))
+            guard gen == startGeneration else { return "" }
+            if receivedFinal { break }
+            if transcript != lastText {
+                lastText = transcript
+                stableTicks = 0
+            } else if !transcript.isEmpty {
+                stableTicks += 1
+                if stableTicks >= 4 { break }
+            }
+        }
+        guard gen == startGeneration else { return "" }
+        let final = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        startGeneration &+= 1
+        isUserEnding = false
+        receivedFinal = false
+        autoCommittedText = nil
+        resetState(endAudio: false)
+        return final
+    }
+
     public func cancel() {
         startGeneration &+= 1
+        isUserEnding = false
+        receivedFinal = false
         transcript = ""
         autoCommittedText = nil
         errorMessage = nil

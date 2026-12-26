@@ -78,6 +78,13 @@ public enum SSEStreamClient {
                         } else if line.hasPrefix("data:") {
                             let piece = line.dropFirst(5)
                             dataLines.append(piece.hasPrefix(" ") ? String(piece.dropFirst()) : String(piece))
+                        } else if line.hasPrefix("{") {
+                            // Some gateways stream newline-delimited JSON instead of
+                            // named SSE frames. Parse the object directly so replies
+                            // still stream instead of silently waiting for reconnect.
+                            if let parsed = parseEvent(name: "", data: line, decoder: decoder) {
+                                continuation.yield(parsed)
+                            }
                         }
                     }
                     flushFrame()
@@ -95,7 +102,10 @@ public enum SSEStreamClient {
     }
 
     private static func parseEvent(name: String, data: String, decoder: JSONDecoder) -> AgentSSEEvent? {
-        guard let jsonData = data.data(using: .utf8),
+        let trimmed = data.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "[DONE]" { return .done(ok: true) }
+
+        guard let jsonData = trimmed.data(using: .utf8),
               let value = try? decoder.decode(JSONValue.self, from: jsonData),
               let obj = value.objectValue else {
             if name == "delta" && !data.isEmpty {
@@ -104,58 +114,71 @@ public enum SSEStreamClient {
             return nil
         }
 
-        switch name {
+        func str(_ keys: String...) -> String? {
+            for key in keys {
+                if let v = obj[key]?.stringValue, !v.isEmpty { return v }
+            }
+            return nil
+        }
+
+        // Named SSE events use the `event:` field. Many gateways instead send a
+        // single `message` event (or no event name) whose JSON payload carries
+        // `type`. Resolve both so server-side format changes do not blank replies.
+        var kind = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if kind.isEmpty || kind == "message" {
+            kind = str("type", "event", "kind") ?? ""
+        }
+
+        switch kind {
         case "phase":
-            return .phase(obj["phase"]?.stringValue ?? "")
+            return .phase(str("phase", "text", "label", "status") ?? "")
         case "status":
-            return .status(obj["text"]?.stringValue ?? "")
-        case "delta":
-            return .delta(obj["text"]?.stringValue ?? "")
-        case "tool_start":
+            return .status(str("text", "message", "label", "status") ?? "")
+        case "delta", "text_delta", "message_delta", "output_text_delta", "token":
+            return .delta(str("text", "delta", "content", "token") ?? "")
+        case "tool_start", "toolStart", "tool_call", "toolCall":
             return .toolStart(
-                id: obj["id"]?.stringValue ?? UUID().uuidString,
-                name: obj["name"]?.stringValue ?? "tool",
-                args: obj["args"]?.stringValue ?? ""
+                id: str("id", "tool_call_id") ?? UUID().uuidString,
+                name: str("name", "tool") ?? "tool",
+                args: str("args", "arguments", "input") ?? ""
             )
-        case "tool_result":
+        case "tool_result", "toolResult":
             return .toolResult(
-                id: obj["id"]?.stringValue ?? "",
-                name: obj["name"]?.stringValue ?? "tool",
+                id: str("id", "tool_call_id") ?? "",
+                name: str("name", "tool") ?? "tool",
                 ok: obj["ok"]?.boolValue ?? false,
-                outboxHold: obj["outbox_hold"]?.boolValue ?? false,
-                durationMs: obj["duration_ms"]?.intValue ?? 0,
-                output: obj["output"]?.stringValue ?? ""
+                outboxHold: obj["outbox_hold"]?.boolValue ?? obj["outboxHold"]?.boolValue ?? false,
+                durationMs: obj["duration_ms"]?.intValue ?? obj["durationMs"]?.intValue ?? 0,
+                output: str("output", "result", "content") ?? ""
             )
-        case "subagent_start":
+        case "subagent_start", "subagentStart":
             return .subagentStart(
-                id: obj["id"]?.stringValue ?? UUID().uuidString,
-                role: obj["role"]?.stringValue ?? "agent",
-                roleZh: obj["role_zh"]?.stringValue ?? "子代理",
-                title: obj["title"]?.stringValue ?? "协作任务"
+                id: str("id") ?? UUID().uuidString,
+                role: str("role") ?? "agent",
+                roleZh: str("role_zh", "roleZh") ?? "子代理",
+                title: str("title") ?? "协作任务"
             )
-        case "subagent_step":
+        case "subagent_step", "subagentStep":
             return .subagentStep(
-                id: obj["id"]?.stringValue ?? "",
-                stepType: obj["step_type"]?.stringValue ?? "",
-                tool: obj["tool"]?.stringValue ?? "",
+                id: str("id") ?? "",
+                stepType: str("step_type", "stepType") ?? "",
+                tool: str("tool") ?? "",
                 ok: obj["ok"]?.boolValue,
-                summary: obj["summary"]?.stringValue ?? obj["args"]?.stringValue ?? "",
-                durationMs: obj["duration_ms"]?.intValue
+                summary: str("summary", "args", "text") ?? "",
+                durationMs: obj["duration_ms"]?.intValue ?? obj["durationMs"]?.intValue
             )
-        case "subagent_delta":
+        case "subagent_delta", "subagentDelta":
             return .subagentDelta(
-                id: obj["id"]?.stringValue ?? "",
-                text: obj["text"]?.stringValue ?? ""
+                id: str("id") ?? "",
+                text: str("text", "delta", "content") ?? ""
             )
-        case "subagent_done":
-            let ok = obj["ok"]?.boolValue ?? true
-            let summary = obj["summary"]?.stringValue ?? obj["reply"]?.stringValue ?? ""
+        case "subagent_done", "subagentDone":
             return .subagentDone(
-                id: obj["id"]?.stringValue ?? "",
-                ok: ok,
-                summary: summary
+                id: str("id") ?? "",
+                ok: obj["ok"]?.boolValue ?? true,
+                summary: str("summary", "reply", "text") ?? ""
             )
-        case "outbox_hold":
+        case "outbox_hold", "outboxHold":
             if let item = try? decoder.decode(OutboxItemDTO.self, from: jsonData) {
                 return .outboxHold(item)
             }
@@ -163,19 +186,30 @@ public enum SSEStreamClient {
         case "verify":
             return .verify(
                 ok: obj["ok"]?.boolValue ?? false,
-                output: obj["output"]?.stringValue ?? ""
+                output: str("output", "text") ?? ""
             )
-        case "ams_phase":
+        case "ams_phase", "amsPhase":
             return .amsPhase(
-                role: obj["role"]?.stringValue ?? "",
-                label: obj["label"]?.stringValue ?? ""
+                role: str("role") ?? "",
+                label: str("label", "text") ?? ""
             )
         case "error":
-            return .error(obj["message"]?.stringValue ?? "发生未知错误")
-        case "done":
+            return .error(str("message", "error", "text") ?? "发生未知错误")
+        case "done", "finish", "finished":
             return .done(ok: obj["ok"]?.boolValue ?? true)
         default:
-            return nil
+            break
         }
+
+        // Unnamed message payloads: infer the obvious shapes instead of dropping.
+        if str("delta") != nil {
+            return .delta(str("text", "delta", "content", "token") ?? "")
+        }
+        if obj["done"]?.boolValue == true {
+            return .done(ok: obj["ok"]?.boolValue ?? true)
+        }
+        if let phase = str("phase") { return .phase(phase) }
+        if let err = str("error") { return .error(err) }
+        return nil
     }
 }

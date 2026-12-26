@@ -219,7 +219,12 @@ public struct UUSAYUnifiedPage<Trailing: View, Content: View>: View {
 
     public var body: some View {
         ZStack(alignment: .top) {
-            // Transparent root: RootContainerView's rounded card owns the surface.
+            // Every page owns an opaque surface. During a NavigationStack push/pop both
+            // the outgoing and incoming pages are snapshotted; a transparent page lets the
+            // UIKit container's gray system background flash through.
+            UUSAYTheme.surfaceBackground(scheme)
+                .ignoresSafeArea()
+
             // Native iOS 26 scroll-edge treatment: the floating Liquid Glass header is a real
             // safe-area inset, and the system soft edge effect replaces the old double blur.
             let scroll = ScrollView {

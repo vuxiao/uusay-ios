@@ -903,13 +903,51 @@ public final class ChatViewModel {
                 HapticsEngine.replyDone(store.prefs)
             }
         }
-        Task { [weak self, weak state] in
-            await store.refreshSessionsOnly()
-            await store.refreshOutboxOnly()
-            guard let self, let state, let api = store.api else { return }
+        Task { [weak state] in
+            guard let state, let api = store.api else { return }
+
+            // If the assistant bubble is still empty, give the server a beat to
+            // commit the final assistant message before reconciling.
             if state.activeTurnId == nil, state.sessionId == sessionId,
-               let detail = try? await api.getSession(id: sessionId) {
-                guard state.activeTurnId == nil, state.sessionId == sessionId else { return }
+               let idx = state.messages.firstIndex(where: { $0.id == assistantId }),
+               state.messages[idx].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try? await Task.sleep(for: .milliseconds(160))
+            }
+
+            var detail: SessionDetail?
+            if state.activeTurnId == nil, state.sessionId == sessionId {
+                detail = try? await api.getSession(id: sessionId)
+            }
+            // Eventual consistency fallback: if the server still has no final
+            // assistant text yet, retry once after a short delay.
+            if let d = detail,
+               state.messages.last?.id == assistantId,
+               let idx = state.messages.firstIndex(where: { $0.id == assistantId }),
+               state.messages[idx].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               d.messages.last(where: { $0.role == "assistant" && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) == nil {
+                try? await Task.sleep(for: .milliseconds(360))
+                detail = try? await api.getSession(id: sessionId)
+            }
+
+            if let detail, state.activeTurnId == nil, state.sessionId == sessionId {
+                // The server reply is authoritative. Whatever happened to the
+                // live SSE frames (gateway buffering, dropped frames, unexpected
+                // event naming), the assistant bubble is completed in place here
+                // instead of staying blank until the user reopens the session.
+                if state.messages.last?.id == assistantId,
+                   let idx = state.messages.firstIndex(where: { $0.id == assistantId }) {
+                    if let serverReply = detail.messages.last(where: {
+                        $0.role == "assistant" && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    })?.content {
+                        if state.messages[idx].content != serverReply {
+                            state.messages[idx].content = serverReply
+                            state.messages[idx].reparse()
+                        }
+                    } else if state.messages[idx].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        state.messages[idx].content = "未收到回复内容，请重试。"
+                        state.messages[idx].reparse()
+                    }
+                }
                 let serverUserIndices = detail.messages.enumerated().compactMap { $0.element.role == "user" ? $0.offset : nil }
                 var userSeen = 0
                 for mIdx in state.messages.indices where state.messages[mIdx].role == "user" {
@@ -920,6 +958,8 @@ public final class ChatViewModel {
                 }
                 SessionDiskCache.save(id: sessionId, detail: detail, grants: state.grants)
             }
+            await store.refreshSessionsOnly()
+            await store.refreshOutboxOnly()
         }
     }
 

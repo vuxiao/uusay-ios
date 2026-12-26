@@ -13,6 +13,10 @@ public struct ChatScreen: View {
     @State private var isUserScrolling = false
     @State private var bottomDistance: CGFloat = 0
     @State private var bottomPinTask: Task<Void, Never>?
+    @State private var tailFollowTask: Task<Void, Never>?
+    @State private var suppressTailTask: Task<Void, Never>?
+    @State private var suppressTailPin = false
+    @State private var userScrollBegan = false
     @State private var keyboard = KeyboardObserver()
     @State private var showSessionFilesSheet = false
     @State private var showRenameAlert = false
@@ -88,6 +92,9 @@ public struct ChatScreen: View {
 
     private func chatContent(chat: ChatViewModel, proxy: ScrollViewProxy) -> some View {
         ZStack(alignment: .top) {
+            UUSAYTheme.surfaceBackground(scheme)
+                .ignoresSafeArea()
+
             AuroraThinkingWash(
                 active: chat.isThinkingPhase || chat.isStreaming,
                 mode: store.autonomyMode,
@@ -120,6 +127,9 @@ public struct ChatScreen: View {
         }
         .onChange(of: chat.sessionId) { _, _ in
             resetScrollForNewConversation(proxy: proxy)
+            if chat.isStreaming {
+                startTailFollowLoop(chat: chat, proxy: proxy)
+            }
             if isPlusExpanded {
                 withAnimation(UUSAYMotion.standard) {
                     isPlusExpanded = false
@@ -129,14 +139,31 @@ public struct ChatScreen: View {
         .onChange(of: chat.messages.isEmpty) { _, isEmpty in
             if isEmpty { resetScrollForNewConversation(proxy: proxy) }
         }
+        .onChange(of: chat.isStreaming) { _, streaming in
+            if streaming {
+                startTailFollowLoop(chat: chat, proxy: proxy)
+            } else {
+                tailFollowTask?.cancel()
+                tailFollowTask = nil
+                if isFollowingTail && !isUserScrolling && !suppressTailPin {
+                    scheduleBottomPin(proxy: proxy, animated: false)
+                }
+            }
+        }
+        .onChange(of: isPlusExpanded) { _, _ in
+            // The bottom safe-area bar is changing height; let the system resize the
+            // scroll viewport without our tail pin calling scrollTo on every frame.
+            beginComposerResize(proxy: proxy)
+        }
+        .onChange(of: store.voice.isRecording) { _, _ in
+            beginComposerResize(proxy: proxy)
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, isFollowingTail {
                 scheduleBottomPin(proxy: proxy, animated: false)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.userDidTakeScreenshotNotification)) { _ in
-            // Snapshotting can force a relayout pass on some devices. Re-establish
-            // the tail anchor once so the page never freezes off the latest reply.
             if isFollowingTail {
                 scheduleBottomPin(proxy: proxy, animated: false)
             }
@@ -145,6 +172,14 @@ public struct ChatScreen: View {
             if isFollowingTail {
                 scheduleBottomPin(proxy: proxy, animated: false)
             }
+            if chat.isStreaming {
+                startTailFollowLoop(chat: chat, proxy: proxy)
+            }
+        }
+        .onDisappear {
+            bottomPinTask?.cancel()
+            tailFollowTask?.cancel()
+            suppressTailTask?.cancel()
         }
     }
 
@@ -199,7 +234,7 @@ public struct ChatScreen: View {
                     } action: { _ in
                         // Content grew (streaming token, tool card, attachment).
                         // Keep the tail pinned without ever treating growth as a user scroll.
-                        guard isFollowingTail, !isUserScrolling else { return }
+                        guard isFollowingTail, !isUserScrolling, !suppressTailPin else { return }
                         scheduleBottomPin(proxy: proxy, animated: false)
                     }
             }
@@ -220,22 +255,34 @@ public struct ChatScreen: View {
         }
         .onScrollPhaseChange { _, newPhase in
             switch newPhase {
-            case .tracking, .interacting, .decelerating:
+            case .tracking:
+                // Only a real touch on the scroll view can begin a user detach.
+                userScrollBegan = true
+                isUserScrolling = true
+            case .interacting, .decelerating:
+                userScrollBegan = true
                 isUserScrolling = true
             case .idle:
                 isUserScrolling = false
-                guard !chat.messages.isEmpty else { return }
+                // Keyboard/composer/layout changes also pass through `.idle`.
+                // They must never mark the conversation as scrolled away.
+                guard userScrollBegan else { return }
+                userScrollBegan = false
+                guard !chat.messages.isEmpty else {
+                    isFollowingTail = true
+                    return
+                }
                 if bottomDistance <= 56 {
                     isFollowingTail = true
-                    if bottomDistance > 2 && bottomDistance <= 24 {
+                    if bottomDistance > 2 && !suppressTailPin {
                         scheduleBottomPin(proxy: proxy, animated: false)
                     }
                 } else {
                     isFollowingTail = false
                 }
             case .animating:
-                // Programmatic scrolls (send, keyboard relayout, orb tap) must never
-                // be misclassified as the user leaving the tail.
+                // Programmatic scrolls (send, keyboard relayout, orb tap) are not
+                // user detaches.
                 break
             @unknown default:
                 break
@@ -249,14 +296,12 @@ public struct ChatScreen: View {
             bottomDistance = distance
             guard !chat.messages.isEmpty else { return }
             if isUserScrolling {
-                if distance > 56, isFollowingTail {
+                if distance > 56 {
                     isFollowingTail = false
-                } else if distance <= 24, !isFollowingTail {
+                } else if distance <= 24 {
                     isFollowingTail = true
                 }
-            } else if isFollowingTail, distance > 4 {
-                // Fallback: if a layout pass temporarily left content below the
-                // fold, pin again. This is what makes token streaming visible live.
+            } else if isFollowingTail, !suppressTailPin, distance > 4 {
                 scheduleBottomPin(proxy: proxy, animated: false)
             }
         }
@@ -266,11 +311,42 @@ public struct ChatScreen: View {
             }
         }
         .onChange(of: chat.messages.last) { _, _ in
-            if isFollowingTail && !isUserScrolling {
+            guard isFollowingTail, !isUserScrolling, !suppressTailPin else { return }
+            scheduleBottomPin(proxy: proxy, animated: false)
+        }
+        .onChange(of: keyboard.height) { _, _ in
+            if isFollowingTail && !isUserScrolling && !suppressTailPin {
                 scheduleBottomPin(proxy: proxy, animated: false)
             }
         }
-        .onChange(of: keyboard.height) { _, _ in
+    }
+
+    /// While the message is streaming, keep a lightweight 30Hz tail pin alive.
+    /// It does not depend on any single geometry callback firing; only a genuine
+    /// user drag away from the bottom suspends it.
+    private func startTailFollowLoop(chat: ChatViewModel, proxy: ScrollViewProxy) {
+        tailFollowTask?.cancel()
+        tailFollowTask = Task { @MainActor in
+            while !Task.isCancelled {
+                if !chat.isStreaming { break }
+                if isFollowingTail && !isUserScrolling && !suppressTailPin {
+                    proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+                }
+                try? await Task.sleep(for: .milliseconds(33))
+            }
+        }
+    }
+
+    /// Composer height changes (plus tray, voice strip) animate the bottom
+    /// safe-area bar. Suppress scroll pinning for that short window so the
+    /// scroll view can follow the system resize without fighting it each frame.
+    private func beginComposerResize(proxy: ScrollViewProxy) {
+        suppressTailTask?.cancel()
+        suppressTailPin = true
+        suppressTailTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(360))
+            guard !Task.isCancelled else { return }
+            suppressTailPin = false
             if isFollowingTail && !isUserScrolling {
                 scheduleBottomPin(proxy: proxy, animated: false)
             }
@@ -278,10 +354,11 @@ public struct ChatScreen: View {
     }
 
     private func scheduleBottomPin(proxy: ScrollViewProxy, animated: Bool) {
+        guard !suppressTailPin else { return }
         bottomPinTask?.cancel()
         bottomPinTask = Task { @MainActor in
             await Task.yield()
-            guard !Task.isCancelled, isFollowingTail, !isUserScrolling else { return }
+            guard !Task.isCancelled, isFollowingTail, !isUserScrolling, !suppressTailPin else { return }
             if animated {
                 withAnimation(UUSAYMotion.standard) {
                     proxy.scrollTo(bottomAnchorID, anchor: .bottom)
@@ -293,7 +370,7 @@ public struct ChatScreen: View {
             // first layout pass (markdown blocks/reparse/table measurement).
             for delay in [50, 130] {
                 try? await Task.sleep(for: .milliseconds(delay))
-                guard !Task.isCancelled, isFollowingTail, !isUserScrolling else { return }
+                guard !Task.isCancelled, isFollowingTail, !isUserScrolling, !suppressTailPin else { return }
                 proxy.scrollTo(bottomAnchorID, anchor: .bottom)
             }
         }
@@ -302,14 +379,20 @@ public struct ChatScreen: View {
     private func followBottom(proxy: ScrollViewProxy, animated: Bool) {
         isFollowingTail = true
         isUserScrolling = false
+        userScrollBegan = false
         bottomDistance = 0
         scheduleBottomPin(proxy: proxy, animated: animated)
     }
 
     private func resetScrollForNewConversation(proxy: ScrollViewProxy) {
         bottomPinTask?.cancel()
+        tailFollowTask?.cancel()
+        tailFollowTask = nil
+        suppressTailTask?.cancel()
+        suppressTailPin = false
         isFollowingTail = true
         isUserScrolling = false
+        userScrollBegan = false
         bottomDistance = 0
         bottomPinTask = Task { @MainActor in
             for delay in [0, 40, 160] {
@@ -319,17 +402,6 @@ public struct ChatScreen: View {
                 proxy.scrollTo(bottomAnchorID, anchor: .bottom)
             }
         }
-    }
-
-    private var loadingSessionView: some View {
-        VStack(spacing: 12) {
-            ProgressView()
-                .controlSize(.regular)
-            Text("正在加载对话…")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Bottom Safe-Area Bar (scroll orb overlay + composer)

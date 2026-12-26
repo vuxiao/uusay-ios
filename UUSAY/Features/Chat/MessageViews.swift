@@ -131,7 +131,10 @@ public struct MessageRowView: View {
 
     private var assistantRow: some View {
         VStack(alignment: .leading, spacing: 10) {
-            let hasWork = !message.workSteps.isEmpty || !message.subagents.isEmpty || (message.isStreaming && store.chat.showThinking)
+            // A streaming assistant bubble must always have a visible anchor,
+            // even when the user hides thinking/tool details, otherwise the
+            // placeholder is zero-height and the chat looks empty.
+            let hasWork = !message.workSteps.isEmpty || !message.subagents.isEmpty || message.isStreaming
             if hasWork && (store.chat.showToolCalls || store.chat.showThinking || message.isStreaming) {
                 workDisclosureBar
             }

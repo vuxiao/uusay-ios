@@ -44,9 +44,6 @@ public struct RootContainerView: View {
 
     public var body: some View {
         @Bindable var appStore = store
-        // Read drawer state at body level so every sibling layer is invalidated by
-        // the same observation; reading inside GeometryReader closures alone can
-        // leave the full-screen mask/shadow layers stale after rapid toggles.
         let isSidebarOpen = store.isSidebarOpen
         let currentDragOffset = dragOffset
 
@@ -57,58 +54,63 @@ public struct RootContainerView: View {
             GeometryReader { geo in
                 let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
                 let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
-                let cardHeight = max(0, geo.size.height - UUSAYSpacing.lg)
+                let cardHeight = max(0, geo.size.height - UUSAYSpacing.md)
 
-                // Active workspace: recedes slightly without any rounded clip or
-                // painted silhouette, so Liquid Glass keeps sampling and no white
-                // corner slivers can leak around the drawer.
+                // Workspace stays completely untransformed. Scaling a UIKit-hosted
+                // NavigationStack inside a custom drawer creates frozen snapshots,
+                // broken sheet transitions and scale glitches; depth now comes from
+                // the scrim + elevated card, not from transforming the workspace.
                 NavigationStack(path: $appStore.path) {
                     activeWorkspaceRoot
                         .uusayNavigationDestinations()
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
-                .scaleEffect(1 - 0.045 * progress, anchor: .center)
-                .offset(x: 12 * progress)
+                .background(UUSAYTheme.surfaceBackground(scheme))
                 .gesture(drawerDrag(sidebarWidth: sidebarWidth))
                 .zIndex(0)
 
                 // Scrim catches tap-to-close and closing drags while open.
                 Color.black
-                    .opacity((scheme == .dark ? 0.42 : 0.24) * progress)
+                    .opacity((scheme == .dark ? 0.42 : 0.22) * progress)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
-                    .allowsHitTesting(progress > 0.02)
+                    .allowsHitTesting(isSidebarOpen)
                     .onTapGesture {
                         closeSidebar()
                     }
                     .gesture(drawerDrag(sidebarWidth: sidebarWidth))
                     .zIndex(10)
 
-                // Floating card drawer: rises from below while scaling up from its
-                // bottom-leading anchor, then settles as a layered rounded card.
+                // One mounted card, opacity is driven strictly by progress so the
+                // closed state is truly invisible (never a leftover translucent layer).
+                // It rises from slightly below and fades in; no scale transform on
+                // the glass content so Liquid Glass keeps its sampling intact.
                 CommandSidebarView(floatingCard: true)
                     .frame(width: sidebarWidth, height: cardHeight)
                     .background {
-                        RoundedRectangle(cornerRadius: UUSAYTheme.drawerCardRadius, style: .continuous)
+                        RoundedRectangle(cornerRadius: 36, style: .continuous)
                             .fill(UUSAYTheme.surfaceBackground(scheme))
                     }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 36, style: .continuous)
+                            .strokeBorder(UUSAYTheme.hairline(scheme), lineWidth: 0.75)
+                    }
                     .shadow(
-                        color: .black.opacity((scheme == .dark ? 0.46 : 0.18) * progress),
-                        radius: 30,
-                        x: 12,
-                        y: 8
+                        color: .black.opacity((scheme == .dark ? 0.50 : 0.22) * progress),
+                        radius: 28,
+                        x: 10,
+                        y: 10
                     )
-                    .scaleEffect(
-                        x: 0.92 + 0.08 * progress,
-                        y: 0.88 + 0.12 * progress,
-                        anchor: .bottomLeading
+                    .offset(
+                        x: -(1 - progress) * (sidebarWidth + UUSAYSpacing.xl),
+                        y: (1 - progress) * 22
                     )
-                    .offset(x: -(1 - progress) * sidebarWidth * 0.42, y: (1 - progress) * 22)
-                    .opacity(0.35 + 0.65 * progress)
+                    .opacity(progress)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .padding(.leading, UUSAYSpacing.xs)
-                    .padding(.vertical, UUSAYSpacing.sm)
+                    .padding(.vertical, UUSAYSpacing.xs)
                     .allowsHitTesting(progress > 0.2 && !store.isSidebarSearchActive)
+                    .accessibilityHidden(progress < 0.99)
                     .zIndex(20)
             }
 
@@ -155,9 +157,12 @@ public struct RootContainerView: View {
                 .task { await store.unlockWithBiometrics() }
             }
         }
-        .sheet(isPresented: $appStore.showSettingsSheet) {
+        // Settings is a full-screen cover, not a sheet: on iOS 26 a NavigationStack
+        // inside a .sheet shrinks/flashes the sheet card and dims the backdrop on
+        // pop (Apple Feedback FB20228369). Full-screen presentation keeps push/pop
+        // clean and avoids the gray inset flash entirely.
+        .fullScreenCover(isPresented: $appStore.showSettingsSheet) {
             SettingsView()
-                .presentationBackground(UUSAYTheme.surfaceBackground(scheme))
         }
         .sheet(isPresented: $appStore.showConnectSheet) {
             ConnectServerView()
@@ -170,15 +175,17 @@ public struct RootContainerView: View {
         }
     }
 
-    /// Sidebar width matches the native iOS push-back proportion: ~73% of an
-    /// iPhone screen, capped at 320pt so a useful 120pt of the workspace card peeks.
+    /// Floating card width: about 84% of the viewport, capped at 336pt so a
+    /// meaningful strip of the workspace stays visible behind the scrim.
     private func closeSidebar() {
         HapticsEngine.sidebar(store.prefs)
-        withAnimation(UUSAYMotion.reveal) {
+        withAnimation(Self.drawerMotion) {
             store.isSidebarOpen = false
             dragOffset = 0
         }
     }
+
+    private static let drawerMotion: Animation = .spring(response: 0.34, dampingFraction: 0.88)
 
     private func drawerDrag(sidebarWidth: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
@@ -207,7 +214,7 @@ public struct RootContainerView: View {
                 if shouldOpen != store.isSidebarOpen {
                     HapticsEngine.sidebar(store.prefs)
                 }
-                withAnimation(UUSAYMotion.reveal) {
+                withAnimation(Self.drawerMotion) {
                     store.isSidebarOpen = shouldOpen
                     dragOffset = 0
                 }
@@ -215,7 +222,7 @@ public struct RootContainerView: View {
     }
 
     private static func sidebarWidth(for width: CGFloat) -> CGFloat {
-        min(width * 0.82, 320)
+        min(width * 0.84, 336)
     }
 
     private static func sidebarProgress(width: CGFloat, isOpen: Bool, dragOffset: CGFloat) -> CGFloat {

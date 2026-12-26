@@ -146,6 +146,7 @@ public struct SettingsView: View {
                 }
             }
                 .uusayNavigationDestinations()
+                .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
             }
             .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
         }
