@@ -305,20 +305,16 @@ public struct ComposerIslandView: View {
             Button {
                 togglePlus()
             } label: {
-                // Cross-fade two glyphs instead of animating `rotationEffect`:
-                // rotating a transform layer inside the shell whose height is
-                // spring-animating makes SwiftUI double-apply the row's vertical
-                // offset, so the + visibly detaches and floats up into the tray.
-                ZStack {
-                    Image(systemName: "plus")
-                        .opacity(isPlusExpanded ? 0 : 1)
-                    Image(systemName: "xmark")
-                        .opacity(isPlusExpanded ? 1 : 0)
-                }
-                .font(.system(size: UUSAYSize.icon16, weight: .medium))
-                .foregroundStyle(.primary)
-                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                .contentShape(Circle())
+                // Swap glyphs with the system symbol replacement instead of
+                // animating `rotationEffect`: a rotated transform layer inside the
+                // shell whose height is spring-animating makes SwiftUI double-apply
+                // the row's vertical offset, so the + detaches into the tray.
+                Image(systemName: isPlusExpanded ? "xmark" : "plus")
+                    .font(.system(size: UUSAYSize.icon16, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isPlusExpanded ? "收起功能面板" : "展开附件与快捷功能")
