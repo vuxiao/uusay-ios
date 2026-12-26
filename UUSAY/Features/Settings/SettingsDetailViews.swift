@@ -300,7 +300,7 @@ public struct VoiceSettingsView: View {
                         Text("说完自动发送").font(.body)
                         Text("关闭时将识别文字填入输入框方便检查修改")
                             .font(.footnote)
-                            .foregroundStyle(UUSAYTheme.secondaryText(scheme))
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .tint(prefs.accentTheme.color)
