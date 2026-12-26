@@ -18,8 +18,6 @@ public struct TerminalView: View {
 
     public var body: some View {
         ZStack(alignment: .top) {
-            UUSAYTheme.surfaceBackground(scheme)
-                .ignoresSafeArea()
 
             // Native safe-area insets: header on top, command bar pinned above keyboard/home indicator.
             ScrollViewReader { proxy in

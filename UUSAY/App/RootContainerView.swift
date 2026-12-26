@@ -104,7 +104,6 @@ public struct RootContainerView: View {
                         .uusayNavigationDestinations()
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
-                .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
                 .overlay {
                     if progress > 0.01 {
                         Color.clear
@@ -163,11 +162,11 @@ public struct RootContainerView: View {
                 let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
 
                 ZStack {
+                    // Surface dimming + hairline stay strictly inside the rounded card.
+                    // The opaque surface is owned only by the card silhouette layer above,
+                    // so its shadow is never covered and no square corner can leak out.
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .fill(UUSAYTheme.surfaceBackground(scheme).opacity(0.49 * progress))
-
-                    DrawerCornerBiteShape(radius: radius)
-                        .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
 
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .strokeBorder(UUSAYTheme.hairline(scheme).opacity(progress), lineWidth: 0.75)
@@ -259,27 +258,5 @@ public struct RootContainerView: View {
         case .agentProfile:
             AgentProfileView(isWorkspaceRoot: true)
         }
-    }
-}
-
-/// Even-odd filled rectangle minus a rounded rectangle: paints only the four little
-/// corner regions outside the rounded card, revealing the sidebar canvas underneath.
-private struct DrawerCornerBiteShape: Shape {
-    var radius: CGFloat
-
-    var animatableData: CGFloat {
-        get { radius }
-        set { radius = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.addRect(rect)
-        path.addRoundedRect(
-            in: rect,
-            cornerSize: CGSize(width: radius, height: radius),
-            style: .continuous
-        )
-        return path
     }
 }

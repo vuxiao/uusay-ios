@@ -219,9 +219,7 @@ public struct UUSAYUnifiedPage<Trailing: View, Content: View>: View {
 
     public var body: some View {
         ZStack(alignment: .top) {
-            UUSAYTheme.surfaceBackground(scheme)
-                .ignoresSafeArea()
-
+            // Transparent root: RootContainerView's rounded card owns the surface.
             // Native iOS 26 scroll-edge treatment: the floating Liquid Glass header is a real
             // safe-area inset, and the system soft edge effect replaces the old double blur.
             let scroll = ScrollView {

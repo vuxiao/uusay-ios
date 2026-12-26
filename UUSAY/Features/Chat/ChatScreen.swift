@@ -5,10 +5,11 @@ public struct ChatScreen: View {
     @Environment(\.colorScheme) private var scheme
 
     @FocusState private var isInputFocused: Bool
-    @State private var keyboard = KeyboardObserver()
     @State private var composerHeight: CGFloat = 68
+    @State private var topBarHeight: CGFloat = 56
     @State private var isPlusExpanded = false
-    @State private var isUserDrivenScroll = false
+    @State private var showScrollOrb = false
+    @State private var scrollToBottomToken = 0
     @State private var showSessionFilesSheet = false
     @State private var showRenameAlert = false
     @State private var renameText = ""
@@ -21,10 +22,8 @@ public struct ChatScreen: View {
         let chat = store.chat
 
         ZStack(alignment: .top) {
-            UUSAYTheme.surfaceBackground(scheme)
-                .ignoresSafeArea()
-
-            // Living Aurora Wash behind top Liquid Glass chrome when thinking/executing
+            // No opaque square background here: RootContainerView's rounded card is the
+            // single surface owner, so the sidebar corner can never leak a white square.
             AuroraThinkingWash(
                 active: chat.isThinkingPhase || chat.isStreaming,
                 mode: store.autonomyMode,
@@ -32,141 +31,63 @@ public struct ChatScreen: View {
             )
             .ignoresSafeArea(edges: .top)
 
-            // Native iOS 26 scroll-edge treatment: one full-bleed ScrollView, top bar & composer
-            // are real safe-area insets so keyboard, home indicator and scroll insets are all
-            // driven by the system (no hand-rolled keyboard height math, no dual blur sheets).
-            ScrollViewReader { proxy in
-                ScrollView {
-                    if chat.messages.isEmpty {
-                        emptyWelcomeView
-                            .frame(maxWidth: .infinity)
-                            .containerRelativeFrame(.vertical)
+            Group {
+                if chat.messages.isEmpty {
+                    if chat.isLoadingSession {
+                        loadingSessionView
                     } else {
-                        LazyVStack(alignment: .leading, spacing: 18) {
-                            ForEach(chat.messages) { msg in
-                                MessageRowView(
-                                    message: msg,
-                                    onToggleWork: {
-                                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                                            store.chat.toggleWorkExpanded(messageId: msg.id)
-                                        }
-                                    },
-                                    onEditUserMessage: {
-                                        HapticsEngine.button(store.prefs, style: .light)
-                                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                                            store.chat.beginEditing(messageId: msg.id)
-                                        }
-                                        isInputFocused = true
-                                    },
-                                    onQuoteText: { selected in
-                                        HapticsEngine.button(store.prefs, style: .light)
-                                        let quoteBlock = selected
-                                            .components(separatedBy: "\n")
-                                            .prefix(6)
-                                            .map { "> \($0)" }
-                                            .joined(separator: "\n")
-                                        let cur = store.chat.inputText
-                                        store.chat.inputText = cur.isEmpty ? "\(quoteBlock)\n\n" : "\(cur)\n\(quoteBlock)\n\n"
-                                        isInputFocused = true
-                                    },
-                                    onFork: {
-                                        Task { await store.chat.forkAt(messageId: msg.id, store: store) }
-                                    },
-                                    onRetry: {
-                                        Task { await store.chat.retryTurn(messageId: msg.id, store: store) }
-                                    }
-                                )
-                                .id(msg.id)
+                        emptyWelcomeView
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                } else {
+                    ChatMessageListRepresentable(
+                        store: store,
+                        messages: chat.messages,
+                        sessionId: chat.sessionId,
+                        topInset: topBarHeight + 10,
+                        bottomInset: composerHeight + 10,
+                        scrollToBottomToken: scrollToBottomToken,
+                        callbacks: messageCallbacks,
+                        onScrolledUpChange: { scrolledUp in
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                showScrollOrb = scrolledUp
                             }
-                            Color.clear
-                                .frame(height: 12)
-                                .id("chat-bottom-anchor")
                         }
-                        .padding(.horizontal, UUSAYTheme.screenSideMargin)
-                        .padding(.top, 10)
-                        .padding(.bottom, 8)
-                    }
-                }
-                .scrollDismissesKeyboard(.interactively)
-                // Native iOS 26/27 soft scroll edge effect: the system renders the
-                // progressive Gaussian blur behind the top bar and bottom composer
-                // because both are attached as safe-area bars below.
-                .scrollEdgeEffectStyle(.soft, for: .all)
-                // 只让「用户自己拖动/惯性滚动」改变贴底状态；键盘弹起、输入岛展开或
-                // 流式追加导致的内容位移不会被误判成「用户滑走了」，避免键盘弹起时不再自动回底。
-                .onScrollPhaseChange { _, newPhase in
-                    switch newPhase {
-                    case .tracking, .interacting, .decelerating:
-                        isUserDrivenScroll = true
-                    default:
-                        isUserDrivenScroll = false
-                    }
-                }
-                .onScrollGeometryChange(for: CGFloat.self) { geo in
-                    // 距内容底部的真实距离：把滚动偏移、容器高度与底部 contentInset
-                    // （输入岛 + 底部安全区）都算进去，而不是依赖坐标空间容易混淆的 visibleRect。
-                    let visibleBottom = geo.contentOffset.y + geo.containerSize.height - geo.contentInsets.bottom
-                    return max(0, geo.contentSize.height - visibleBottom)
-                } action: { _, distanceFromBottom in
-                    if isUserDrivenScroll {
-                        let scrolledUp = distanceFromBottom > 72
-                        if scrolledUp != store.chat.isUserScrolledUp {
-                            store.chat.isUserScrolledUp = scrolledUp
+                    )
+                    .onTapGesture {
+                        if isPlusExpanded {
+                            withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+                                isPlusExpanded = false
+                            }
                         }
-                    } else if distanceFromBottom < 12 && store.chat.isUserScrolledUp {
-                        store.chat.isUserScrolledUp = false
+                        isInputFocused = false
                     }
                 }
-                // 点击回调只挂在滚动内容区域上（在 safeAreaInset 之前），
-                // 这样点输入岛空白、顶栏空白或快滚球不会意外收起键盘 / 关闭附件面板。
-                .onTapGesture {
-                    if isPlusExpanded {
-                        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                            isPlusExpanded = false
+            }
+            .safeAreaBar(edge: .top) {
+                floatingTopBar
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if height > 20, abs(height - topBarHeight) > 0.5 {
+                            topBarHeight = height
                         }
                     }
-                    isInputFocused = false
-                }
-                .safeAreaBar(edge: .top) {
-                    floatingTopBar
-                }
-                .safeAreaBar(edge: .bottom) {
-                    bottomChrome(proxy: proxy)
-                }
-                .onChange(of: chat.messages.count) { _, _ in
-                    if !store.chat.isUserScrolledUp {
-                        withAnimation(.easeOut(duration: 0.22)) {
-                            proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                        }
-                    }
-                }
-                .onChange(of: chat.messages.last?.content ?? "") { _, _ in
-                    if store.chat.isStreaming && !store.chat.isUserScrolledUp {
-                        proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                    }
-                }
-                .onChange(of: keyboard.isVisible) { _, visible in
-                    if visible && !store.chat.isUserScrolledUp && !store.chat.messages.isEmpty {
-                        withAnimation(.easeOut(duration: 0.25)) {
-                            proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                        }
-                    }
-                }
-                .onChange(of: chat.sessionId) { _, _ in
-                    if isPlusExpanded {
-                        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                            isPlusExpanded = false
-                        }
-                    }
-                }
-                .onChange(of: chat.messages.first?.id) { _, _ in
-                    // 载入历史会话 / 新建对话后消息列表整体替换（首条 id 变化），回到最新底部。
-                    guard !store.chat.messages.isEmpty, !store.chat.isUserScrolledUp else { return }
-                    proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                }
+            }
+            .safeAreaBar(edge: .bottom) {
+                bottomChrome
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .onChange(of: chat.sessionId) { _, _ in
+            showScrollOrb = false
+            if isPlusExpanded {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+                    isPlusExpanded = false
+                }
+            }
+        }
+        .onChange(of: chat.messages.isEmpty) { _, isEmpty in
+            if isEmpty { showScrollOrb = false }
+        }
         .sheet(isPresented: $showSessionFilesSheet) {
             NavigationStack {
                 UUSAYUnifiedPage(title: "本对话文件", leadingMode: .close) {
@@ -224,45 +145,80 @@ public struct ChatScreen: View {
         }
     }
 
-    // MARK: - Bottom Safe-Area Inset Chrome (scroll orb + single-shell composer)
-
-    private func bottomChrome(proxy: ScrollViewProxy) -> some View {
-        VStack(spacing: 8) {
-            // Centered Scroll-to-Bottom Orb ABOVE composer (zero overlap!)
-            if store.chat.isUserScrolledUp && !store.chat.messages.isEmpty {
-                Button {
-                    store.chat.isUserScrolledUp = false
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                        proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                    }
-                } label: {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 38, height: 38)
-                        .contentShape(Circle())
+    private var messageCallbacks: ChatMessageListCallbacks {
+        ChatMessageListCallbacks(
+            onToggleWork: { messageId in
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    store.chat.toggleWorkExpanded(messageId: messageId)
                 }
-                .buttonStyle(.plain)
-                .frame(minWidth: 44, minHeight: 44)
-                .uusayGlassCircle(interactive: true)
-                .transition(.scale(scale: 0.82).combined(with: .opacity))
-            }
-
-            ComposerIslandView(isInputFocused: $isInputFocused, isPlusExpanded: $isPlusExpanded)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-                    if newHeight > 32 && abs(newHeight - composerHeight) > 1 {
-                        composerHeight = newHeight
-                    }
+            },
+            onEditUserMessage: { messageId in
+                HapticsEngine.button(store.prefs, style: .light)
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                    store.chat.beginEditing(messageId: messageId)
                 }
-        }
-        .onChange(of: composerHeight) { _, _ in
-            // Keep the conversation glued to the rising input island while the tray / input
-            // grows or shrinks, using the same spring as the reveal.
-            guard !store.chat.isUserScrolledUp, !store.chat.messages.isEmpty else { return }
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                isInputFocused = true
+            },
+            onQuoteText: { selected in
+                HapticsEngine.button(store.prefs, style: .light)
+                let quoteBlock = selected
+                    .components(separatedBy: "\n")
+                    .prefix(6)
+                    .map { "> \($0)" }
+                    .joined(separator: "\n")
+                let cur = store.chat.inputText
+                store.chat.inputText = cur.isEmpty ? "\(quoteBlock)\n\n" : "\(cur)\n\(quoteBlock)\n\n"
+                isInputFocused = true
+            },
+            onFork: { messageId in
+                Task { await store.chat.forkAt(messageId: messageId, store: store) }
+            },
+            onRetry: { messageId in
+                Task { await store.chat.retryTurn(messageId: messageId, store: store) }
             }
+        )
+    }
+
+    private var loadingSessionView: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.regular)
+            Text("正在加载对话…")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Bottom Safe-Area Inset Chrome (scroll orb overlay + composer)
+
+    private var bottomChrome: some View {
+        ComposerIslandView(isInputFocused: $isInputFocused, isPlusExpanded: $isPlusExpanded)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                if newHeight > 32, abs(newHeight - composerHeight) > 1 {
+                    composerHeight = newHeight
+                }
+            }
+            .overlay(alignment: .top) {
+                if showScrollOrb && !store.chat.messages.isEmpty {
+                    Button {
+                        showScrollOrb = false
+                        scrollToBottomToken &+= 1
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 38, height: 38)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .uusayGlassCircle(interactive: true)
+                    .offset(y: -54)
+                    .transition(.scale(scale: 0.82).combined(with: .opacity))
+                    .accessibilityLabel("回到底部")
+                }
+            }
     }
 
     // MARK: - Floating Liquid Glass Top Bar (Unified Native Menu!)

@@ -90,17 +90,49 @@ public struct DisplayMessage: Identifiable, Equatable, Sendable {
 @MainActor
 @Observable
 public final class ChatViewModel {
-    public var sessionId: String?
-    public var sessionTitle: String = "新对话"
-    public var messages: [DisplayMessage] = []
+    // Current conversation is a projection of one independent ConversationState.
+    // Switching sessions only swaps this reference; background streams keep their own state.
+    public var activeState: ConversationState = ConversationState()
+
+    private var sessionStates: [String: ConversationState] = [:]
+
+    public var sessionId: String? {
+        get { activeState.sessionId }
+        set { activeState.sessionId = newValue }
+    }
+    public var sessionTitle: String {
+        get { activeState.title }
+        set { activeState.title = newValue }
+    }
+    public var messages: [DisplayMessage] {
+        get { activeState.messages }
+        set { activeState.messages = newValue }
+    }
+    public var isStreaming: Bool {
+        get { activeState.isStreaming }
+        set { activeState.isStreaming = newValue }
+    }
+    public var isThinkingPhase: Bool {
+        get { activeState.isThinkingPhase }
+        set { activeState.isThinkingPhase = newValue }
+    }
+    public var currentPhaseLabel: String {
+        get { activeState.currentPhaseLabel }
+        set { activeState.currentPhaseLabel = newValue }
+    }
+    public var isLoadingSession: Bool { activeState.isLoadingSession }
+    public var sessionGrants: [String] {
+        get { activeState.grants }
+        set { activeState.grants = newValue }
+    }
+    public var sessionFiles: [String] {
+        get { activeState.files }
+        set { activeState.files = newValue }
+    }
+
     public var attachments: [PendingAttachment] = []
     public var inputText: String = ""
-    public var isStreaming: Bool = false
-    public var isThinkingPhase: Bool = false
-    public var currentPhaseLabel: String = ""
     public var isUserScrolledUp: Bool = false
-    public var sessionGrants: [String] = []
-    public var sessionFiles: [String] = []
 
     // Doubao-style Edit & Regenerate state
     public var editingMessageId: String?
@@ -114,15 +146,6 @@ public final class ChatViewModel {
     public var showMemoryUpdates: Bool = false
     public var workspaceDir: String = "/root"
 
-    private var streamTask: Task<Void, Never>?
-    private var timerTask: Task<Void, Never>?
-    private var lastReparseTime: ContinuousClock.Instant = .now
-    private var turnStartedAt: Date?
-    /// 标识当前进行中的回合，用于丢弃上一轮迟到收尾对全局状态的覆盖。
-    private var activeTurnId: UUID?
-    /// 会话加载代数：快速连点不同会话时，只接受最后一次加载的结果。
-    private var loadGeneration = 0
-
     public init() {}
 
     public var isDraft: Bool {
@@ -133,20 +156,12 @@ public final class ChatViewModel {
 
     public var isEditing: Bool { editingMessageId != nil }
 
+    /// Resets the visible draft only. Running streams in other sessions are untouched.
     public func resetDraft(prefs: PreferencesStore) {
-        stopStreaming(api: nil)
-        loadGeneration &+= 1
-        sessionId = nil
-        sessionTitle = "新对话"
-        messages = []
+        activeState = ConversationState()
         attachments = []
         inputText = ""
-        isStreaming = false
-        isThinkingPhase = false
-        currentPhaseLabel = ""
         isUserScrolledUp = false
-        sessionGrants = []
-        sessionFiles = []
         editingMessageId = nil
         editingDisplayIndex = nil
         editingRawIndex = nil
@@ -154,6 +169,29 @@ public final class ChatViewModel {
         showThinking = prefs.defaultShowThinking
         foldFinishedTurns = prefs.defaultFoldFinishedTurns
         showMemoryUpdates = prefs.defaultShowMemoryUpdates
+    }
+
+    /// Full reset used when switching/disconnecting the host node.
+    public func resetAll(prefs: PreferencesStore, api: APIClient? = nil) {
+        stopAllStreams(api: api, abortRemote: api != nil)
+        for (_, state) in sessionStates {
+            state.loadGeneration &+= 1
+            state.isLoadingSession = false
+        }
+        sessionStates.removeAll()
+        resetDraft(prefs: prefs)
+    }
+
+    public func forgetSession(id: String) {
+        if let state = sessionStates[id] {
+            state.loadGeneration &+= 1
+            stopStreamingState(state, api: nil, abortRemote: false)
+            sessionStates.removeValue(forKey: id)
+            if activeState === state {
+                activeState = ConversationState()
+            }
+        }
+        SessionDiskCache.remove(id: id)
     }
 
     public func toggleWorkExpanded(messageId: String) {
@@ -162,12 +200,7 @@ public final class ChatViewModel {
     }
 
     public func loadSession(id: String, title: String, api: APIClient, prefs: PreferencesStore) async {
-        stopStreaming(api: nil)
-        loadGeneration &+= 1
-        let gen = loadGeneration
-        sessionId = id
-        sessionTitle = title
-        // 切换会话时清掉上一条会话遗留的草稿与待发附件，避免误发到别的对话里。
+        // Drafts and pending attachments are per visible conversation.
         inputText = ""
         attachments = []
         editingMessageId = nil
@@ -178,30 +211,77 @@ public final class ChatViewModel {
         foldFinishedTurns = prefs.defaultFoldFinishedTurns
         showMemoryUpdates = prefs.defaultShowMemoryUpdates
         isUserScrolledUp = false
-        sessionGrants = []
-        sessionFiles = []
+
+        let state: ConversationState
+        if let existing = sessionStates[id] {
+            state = existing
+        } else {
+            let created = ConversationState(sessionId: id, title: title)
+            if let cached = SessionDiskCache.load(id: id) {
+                let converted = await Task.detached(priority: .userInitiated) {
+                    Self.convertMessages(cached.detail.messages)
+                }.value
+                created.messages = converted
+                created.grants = cached.grants
+                created.files = Self.collectFiles(from: converted)
+                created.title = cached.detail.title.isEmpty ? title : cached.detail.title
+                created.hasLoadedOnce = true
+            }
+            sessionStates[id] = created
+            state = created
+        }
+
+        // Swap immediately: cached content or a loading skeleton appears in the same frame.
+        activeState = state
+        state.loadGeneration &+= 1
+        let gen = state.loadGeneration
+        if state.title.isEmpty || state.title == "新对话" { state.title = title }
+
+        // A live streaming state is newer than anything the server would return.
+        if state.isStreaming {
+            state.isLoadingSession = false
+            return
+        }
+
+        if !state.hasLoadedOnce {
+            state.messages = []
+            state.isLoadingSession = true
+        }
 
         do {
             async let detailTask = api.getSession(id: id)
             async let grantsTask = api.getSessionGrants(id: id)
             let detail = try await detailTask
             let grants = (try? await grantsTask) ?? []
-            guard gen == loadGeneration, sessionId == id else { return }
-            self.sessionGrants = grants
-            self.sessionTitle = detail.title.isEmpty ? title : detail.title
-            self.messages = Self.convertMessages(detail.messages)
-            var fileSet = Set<String>()
-            for m in self.messages {
-                for p in m.mentionedFiles { fileSet.insert(p) }
-            }
-            self.sessionFiles = Array(fileSet).sorted()
+            let converted = await Task.detached(priority: .userInitiated) {
+                Self.convertMessages(detail.messages)
+            }.value
+            guard gen == state.loadGeneration, !state.isStreaming else { return }
+            state.grants = grants
+            state.title = detail.title.isEmpty ? title : detail.title
+            state.messages = converted
+            state.files = Self.collectFiles(from: converted)
+            state.hasLoadedOnce = true
+            state.isLoadingSession = false
+            SessionDiskCache.save(id: id, detail: detail, grants: grants)
         } catch {
-            guard gen == loadGeneration, sessionId == id else { return }
-            self.messages = [DisplayMessage(role: "system", content: "加载对话失败：\(error.localizedDescription)")]
+            guard gen == state.loadGeneration else { return }
+            state.isLoadingSession = false
+            if state.messages.isEmpty {
+                state.messages = [DisplayMessage(role: "system", content: "加载对话失败：\(error.localizedDescription)")]
+            }
         }
     }
 
-    private static func convertMessages(_ raw: [ChatMessageDTO]) -> [DisplayMessage] {
+    private static func collectFiles(from messages: [DisplayMessage]) -> [String] {
+        var fileSet = Set<String>()
+        for m in messages {
+            for p in m.mentionedFiles { fileSet.insert(p) }
+        }
+        return Array(fileSet).sorted()
+    }
+
+    nonisolated private static func convertMessages(_ raw: [ChatMessageDTO]) -> [DisplayMessage] {
         var result: [DisplayMessage] = []
         var pendingTools: [WorkStepItem] = []
 
@@ -377,24 +457,24 @@ public final class ChatViewModel {
         }
         let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return }
+        let state = activeState
 
         // If already running, treat as mid-task Steer!
-        if isStreaming, let sid = sessionId {
-            // 生成中不支持补传附件（附件只能在开新回合时上传）；避免发出空指令。
+        if state.isStreaming, let sid = state.sessionId {
             guard !text.isEmpty else {
                 store.showToast("回复生成中暂不能发送附件，请先停止生成", isError: true)
                 return
             }
             let originalInput = inputText
-            let steerGeneration = loadGeneration
+            let steerGeneration = state.loadGeneration
             inputText = ""
             do {
                 try await api.steerSession(id: sid, mode: "steer", instruction: text)
                 store.showToast("已补充指令，助手正在调整方向")
             } catch {
-                // 失败时把用户刚输入的内容还回输入框，不让补充指令凭空丢失；
-                // 但若等待期间已切换会话，就不能把旧会话的补充指令塞进新会话输入框。
-                if loadGeneration == steerGeneration, inputText.isEmpty { inputText = originalInput }
+                if activeState === state, state.loadGeneration == steerGeneration, inputText.isEmpty {
+                    inputText = originalInput
+                }
                 store.showToast(error.localizedDescription, isError: true)
             }
             return
@@ -403,42 +483,42 @@ public final class ChatViewModel {
         let rawInput = inputText
         let outgoingAttachments = attachments
         let outgoingText = text.isEmpty ? "请帮我分析这些附件。" : text
-        // 发送上下文快照：创建会话/上传附件期间若用户切了会话或新建对话，
-        // 这次发送必须作废，不能把消息追加进新会话或把界面劫持回旧会话。
-        let sendGen = loadGeneration
-        let originSessionId = sessionId
+        let sendGen = state.loadGeneration
+        let originSessionId = state.sessionId
         inputText = ""
         attachments = []
         isUserScrolledUp = false
         HapticsEngine.button(store.prefs, style: .light)
 
-        // Ensure session exists (lazy creation!)
+        // Ensure session exists (lazy creation). The captured state keeps owning this turn
+        // even if the user switches to another conversation while it is being created.
         let activeSessionId: String
-        if let existing = sessionId {
+        if let existing = state.sessionId {
             activeSessionId = existing
         } else {
             do {
                 let firstTitle = String(outgoingText.prefix(28))
                 let created = try await api.createSession(title: firstTitle)
-                guard loadGeneration == sendGen, sessionId == nil else { return }
+                guard state.loadGeneration == sendGen, state.sessionId == nil else { return }
                 activeSessionId = created.id
-                sessionId = created.id
-                sessionTitle = created.title.isEmpty ? firstTitle : created.title
+                state.sessionId = created.id
+                state.title = created.title.isEmpty ? firstTitle : created.title
+                sessionStates[created.id] = state
                 await store.refreshSessionsOnly()
             } catch {
-                guard loadGeneration == sendGen, sessionId == originSessionId else { return }
-                restoreFailedDraft(rawInput: rawInput, sentAttachments: outgoingAttachments)
+                guard state.loadGeneration == sendGen, state.sessionId == originSessionId else { return }
+                if activeState === state {
+                    restoreFailedDraft(rawInput: rawInput, sentAttachments: outgoingAttachments)
+                }
                 store.showToast("创建对话失败：\(error.localizedDescription)", isError: true)
                 return
             }
         }
 
-        // Upload pending attachments. 任一附件失败就中止发送并把草稿原样还回，避免发出
-        // 「请帮我分析这些附件」却没有附件、或只带了部分附件的错位消息。
         var uploadedPaths: [String] = []
         var uploadedNames: [String] = []
         for att in outgoingAttachments {
-            guard loadGeneration == sendGen, sessionId == activeSessionId else { return }
+            guard state.loadGeneration == sendGen, state.sessionId == activeSessionId else { return }
             do {
                 let resp = try await api.uploadFile(
                     dir: "/tmp/uusay-uploads",
@@ -450,27 +530,29 @@ public final class ChatViewModel {
                 uploadedPaths.append(resp.path)
                 uploadedNames.append(att.filename)
             } catch {
-                guard loadGeneration == sendGen, sessionId == activeSessionId else { return }
-                restoreFailedDraft(rawInput: rawInput, sentAttachments: outgoingAttachments)
+                guard state.loadGeneration == sendGen, state.sessionId == activeSessionId else { return }
+                if activeState === state {
+                    restoreFailedDraft(rawInput: rawInput, sentAttachments: outgoingAttachments)
+                }
                 store.showToast("上传 \(att.filename) 失败：\(error.localizedDescription)", isError: true)
                 return
             }
         }
-        guard loadGeneration == sendGen, sessionId == activeSessionId else { return }
-        for path in uploadedPaths where !sessionFiles.contains(path) {
-            sessionFiles.append(path)
+        guard state.loadGeneration == sendGen, state.sessionId == activeSessionId else { return }
+        for path in uploadedPaths where !state.files.contains(path) {
+            state.files.append(path)
         }
 
-        // Append user + assistant placeholder messages
+        // Append user + assistant placeholder messages to the captured conversation state.
         let userMsgId = UUID().uuidString
-        messages.append(DisplayMessage(
+        state.messages.append(DisplayMessage(
             id: userMsgId,
             role: "user",
             content: outgoingText,
             attachedFilenames: uploadedNames
         ))
         let assistantId = UUID().uuidString
-        messages.append(DisplayMessage(
+        state.messages.append(DisplayMessage(
             id: assistantId,
             role: "assistant",
             content: "",
@@ -481,14 +563,17 @@ public final class ChatViewModel {
         ))
 
         let turnId = UUID()
-        activeTurnId = turnId
-        isStreaming = true
-        isThinkingPhase = true
-        currentPhaseLabel = "正在思考..."
-        turnStartedAt = Date()
+        state.activeTurnId = turnId
+        state.isStreaming = true
+        state.isThinkingPhase = true
+        state.currentPhaseLabel = "正在思考..."
+        state.turnStartedAt = Date()
+        state.streamBuffer = ""
+        state.streamMessageId = assistantId
+        state.hasLoadedOnce = true
         store.runningSessionIDs.insert(activeSessionId)
 
-        startElapsedTimer(assistantId: assistantId)
+        startElapsedTimer(for: state, assistantId: assistantId)
 
         let req: URLRequest
         do {
@@ -503,60 +588,64 @@ public final class ChatViewModel {
                 attachedFiles: uploadedPaths
             )
         } catch {
-            finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: error.localizedDescription, turnId: turnId)
+            finishStream(state: state, assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: error.localizedDescription, turnId: turnId)
             return
         }
 
-        // 用户在请求构造期间点了「停止」（或已经开始下一轮）：不要再把流接上，
-        // 否则界面显示已停止，后台却继续吐字、还会和下一轮抢全局流状态。
-        guard isStreaming, activeTurnId == turnId else {
-            finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId, userStopped: true)
+        guard state.isStreaming, state.activeTurnId == turnId else {
+            finishStream(state: state, assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId, userStopped: true)
             return
         }
 
         let stream = SSEStreamClient.stream(request: req)
         let shouldStream = store.prefs.streamReplies
         var bufferedDelta = ""
+        if shouldStream {
+            startFlushLoop(for: state, assistantId: assistantId)
+        }
 
-        streamTask = Task { [weak self] in
+        state.streamTask = Task { [weak self, weak state] in
+            guard let state else { return }
             do {
                 for try await event in stream {
-                    guard !Task.isCancelled, let self else { break }
-                    guard let idx = self.messages.firstIndex(where: { $0.id == assistantId }) else { continue }
+                    guard !Task.isCancelled else { break }
+                    guard let idx = state.messages.firstIndex(where: { $0.id == assistantId }) else { continue }
 
                     switch event {
                     case .phase(let ph):
-                        self.isThinkingPhase = (ph == "thinking" || ph == "executing")
+                        state.isThinkingPhase = (ph == "thinking" || ph == "executing")
                         let label = ph == "thinking" ? "正在思考..." : (ph == "executing" ? "正在执行操作..." : ph)
-                        self.currentPhaseLabel = label
-                        self.messages[idx].statusHint = label
+                        state.currentPhaseLabel = label
+                        state.messages[idx].statusHint = label
 
                     case .status(let txt):
                         if !txt.isEmpty {
-                            self.currentPhaseLabel = txt
-                            self.messages[idx].statusHint = txt
+                            state.currentPhaseLabel = txt
+                            state.messages[idx].statusHint = txt
                         }
 
                     case .amsPhase(_, let label):
                         if !label.isEmpty {
-                            self.currentPhaseLabel = "协作阶段 · \(label)"
-                            self.messages[idx].statusHint = "协作 · \(label)"
+                            state.currentPhaseLabel = "协作阶段 · \(label)"
+                            state.messages[idx].statusHint = "协作 · \(label)"
                         }
 
                     case .delta(let text):
-                        self.isThinkingPhase = false
+                        state.isThinkingPhase = false
                         if shouldStream {
-                            self.messages[idx].content += text
-                            self.throttledReparse(index: idx)
+                            // Coalesce tokens; a 30fps flush loop applies them in batches so
+                            // SwiftUI/Markdown layout never runs once per token.
+                            state.streamBuffer += text
+                            state.streamMessageId = assistantId
                         } else {
                             bufferedDelta += text
                         }
 
                     case .toolStart(let tid, let name, let args):
-                        self.isThinkingPhase = true
-                        self.currentPhaseLabel = "正在调用 \(Self.friendlyToolName(name))"
-                        self.messages[idx].statusHint = self.currentPhaseLabel
-                        self.messages[idx].workSteps.append(WorkStepItem(
+                        state.isThinkingPhase = true
+                        state.currentPhaseLabel = "正在调用 \(Self.friendlyToolName(name))"
+                        state.messages[idx].statusHint = state.currentPhaseLabel
+                        state.messages[idx].workSteps.append(WorkStepItem(
                             id: tid,
                             tool: name,
                             argsPreview: String(args.prefix(240)),
@@ -567,13 +656,13 @@ public final class ChatViewModel {
                         ))
 
                     case .toolResult(let tid, let name, let ok, let hold, let dur, let output):
-                        if let sIdx = self.messages[idx].workSteps.firstIndex(where: { $0.id == tid }) {
-                            self.messages[idx].workSteps[sIdx].ok = ok
-                            self.messages[idx].workSteps[sIdx].outboxHold = hold
-                            self.messages[idx].workSteps[sIdx].durationMs = dur
-                            self.messages[idx].workSteps[sIdx].outputPreview = String(output.prefix(600))
+                        if let sIdx = state.messages[idx].workSteps.firstIndex(where: { $0.id == tid }) {
+                            state.messages[idx].workSteps[sIdx].ok = ok
+                            state.messages[idx].workSteps[sIdx].outboxHold = hold
+                            state.messages[idx].workSteps[sIdx].durationMs = dur
+                            state.messages[idx].workSteps[sIdx].outputPreview = String(output.prefix(600))
                         } else {
-                            self.messages[idx].workSteps.append(WorkStepItem(
+                            state.messages[idx].workSteps.append(WorkStepItem(
                                 id: tid,
                                 tool: name,
                                 argsPreview: "",
@@ -585,39 +674,39 @@ public final class ChatViewModel {
                         }
 
                     case .subagentStart(let sid, let role, let roleZh, let title):
-                        self.messages[idx].subagents.append(SubagentCardModel(
+                        state.messages[idx].subagents.append(SubagentCardModel(
                             id: sid, role: role, roleZh: roleZh, title: title,
                             steps: [], deltaText: "", done: false, ok: true, summary: ""
                         ))
 
                     case .subagentStep(let sid, let stepType, let tool, let ok, let summary, _):
-                        if let saIdx = self.messages[idx].subagents.firstIndex(where: { $0.id == sid }) {
+                        if let saIdx = state.messages[idx].subagents.firstIndex(where: { $0.id == sid }) {
                             let mark = stepType == "tool_start" ? "执行" : (ok == true ? "完成" : "失败")
-                            self.messages[idx].subagents[saIdx].steps.append("[\(mark)] \(Self.friendlyToolName(tool)) \(String(summary.prefix(80)))")
+                            state.messages[idx].subagents[saIdx].steps.append("[\(mark)] \(Self.friendlyToolName(tool)) \(String(summary.prefix(80)))")
                         }
 
                     case .subagentDelta(let sid, let text):
-                        if let saIdx = self.messages[idx].subagents.firstIndex(where: { $0.id == sid }) {
-                            self.messages[idx].subagents[saIdx].deltaText += text
+                        if let saIdx = state.messages[idx].subagents.firstIndex(where: { $0.id == sid }) {
+                            state.messages[idx].subagents[saIdx].deltaText += text
                         }
 
                     case .subagentDone(let sid, let ok, let summary):
-                        if let saIdx = self.messages[idx].subagents.firstIndex(where: { $0.id == sid }) {
-                            self.messages[idx].subagents[saIdx].done = true
-                            self.messages[idx].subagents[saIdx].ok = ok
-                            self.messages[idx].subagents[saIdx].summary = summary
+                        if let saIdx = state.messages[idx].subagents.firstIndex(where: { $0.id == sid }) {
+                            state.messages[idx].subagents[saIdx].done = true
+                            state.messages[idx].subagents[saIdx].ok = ok
+                            state.messages[idx].subagents[saIdx].summary = summary
                         }
 
                     case .outboxHold(let item):
-                        self.messages[idx].outboxItems.append(item)
+                        state.messages[idx].outboxItems.append(item)
                         if !store.outboxItems.contains(where: { $0.id == item.id }) {
                             store.outboxItems.insert(item, at: 0)
                         }
-                        self.currentPhaseLabel = "等待你的确认"
-                        self.messages[idx].statusHint = "等待你的确认"
+                        state.currentPhaseLabel = "等待你的确认"
+                        state.messages[idx].statusHint = "等待你的确认"
 
                     case .verify(let ok, let output):
-                        self.messages[idx].workSteps.append(WorkStepItem(
+                        state.messages[idx].workSteps.append(WorkStepItem(
                             id: "verify-\(UUID().uuidString)",
                             tool: "系统校验",
                             argsPreview: "",
@@ -629,146 +718,207 @@ public final class ChatViewModel {
 
                     case .error(let msg):
                         if !msg.isEmpty {
-                            // 非流式模式下 delta 暂存在 bufferedDelta 里，先把已收到的正文落盘再追加错误，
-                            // 避免错误提示跑到整段正文前面、顺序颠倒。
                             if !shouldStream && !bufferedDelta.isEmpty {
-                                self.messages[idx].content += bufferedDelta
+                                state.messages[idx].content += bufferedDelta
                                 bufferedDelta = ""
+                            } else if shouldStream {
+                                self?.flushStreamBuffer(state: state)
                             }
-                            self.messages[idx].content += (self.messages[idx].content.isEmpty ? "" : "\n\n") + "错误：\(msg)"
-                            self.messages[idx].reparse()
+                            state.messages[idx].content += (state.messages[idx].content.isEmpty ? "" : "\n\n") + "错误：\(msg)"
+                            state.messages[idx].reparse()
                         }
 
                     case .done:
                         if !shouldStream && !bufferedDelta.isEmpty {
-                            self.messages[idx].content += bufferedDelta
+                            state.messages[idx].content += bufferedDelta
                             bufferedDelta = ""
+                        } else if shouldStream {
+                            self?.flushStreamBuffer(state: state)
                         }
-                        self.messages[idx].reparse()
+                        state.messages[idx].reparse()
                     }
                 }
                 guard let self else { return }
                 if Task.isCancelled {
-                    // 用户主动停止：收尾时不算「回复完成」，不触发完成震动，也不写错误提示。
-                    self.finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId, userStopped: true)
+                    self.finishStream(state: state, assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId, userStopped: true)
                     return
                 }
                 if !shouldStream && !bufferedDelta.isEmpty,
-                   let idx = self.messages.firstIndex(where: { $0.id == assistantId }) {
-                    self.messages[idx].content += bufferedDelta
+                   let idx = state.messages.firstIndex(where: { $0.id == assistantId }) {
+                    state.messages[idx].content += bufferedDelta
                 }
-                self.finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId)
+                self.finishStream(state: state, assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId)
             } catch {
                 if Task.isCancelled {
-                    self?.finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId, userStopped: true)
+                    self?.finishStream(state: state, assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId, userStopped: true)
                 } else {
-                    self?.finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: error.localizedDescription, turnId: turnId)
+                    self?.finishStream(state: state, assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: error.localizedDescription, turnId: turnId)
                 }
             }
         }
     }
 
     /// 先本地停流；若当前正在生成，再等待服务端中止确认后再返回。
-    /// 供「修改并重生成 / 重试」使用：避免异步 abort 请求晚到、误伤紧接着发起的新一轮生成。
     public func stopStreamingAndAbort(api: APIClient?) async {
-        let shouldAbort = isStreaming
-        let sid = sessionId
-        stopStreaming(api: nil)
+        let state = activeState
+        let shouldAbort = state.isStreaming
+        let sid = state.sessionId
+        stopStreamingState(state, api: nil, abortRemote: false)
         if shouldAbort, let sid, let api {
             try? await api.steerSession(id: sid, mode: "abort_executing", instruction: "")
         }
     }
 
+    /// Stops only the conversation currently on screen.
     public func stopStreaming(api: APIClient?) {
-        streamTask?.cancel()
-        streamTask = nil
-        timerTask?.cancel()
-        timerTask = nil
-        if let sid = sessionId, let api, isStreaming {
+        stopStreamingState(activeState, api: api, abortRemote: api != nil)
+    }
+
+    /// Stops every live conversation and waits for remote abort confirmation.
+    public func stopAllStreamsAndAbort(api: APIClient?) async {
+        var seen = Set<ObjectIdentifier>()
+        var targets: [ConversationState] = [activeState]
+        for state in sessionStates.values { targets.append(state) }
+        var abortSids: [String] = []
+        for state in targets {
+            let oid = ObjectIdentifier(state)
+            guard !seen.contains(oid) else { continue }
+            seen.insert(oid)
+            if state.isStreaming, let sid = state.sessionId { abortSids.append(sid) }
+            stopStreamingState(state, api: nil, abortRemote: false)
+        }
+        if let api {
+            for sid in abortSids {
+                try? await api.steerSession(id: sid, mode: "abort_executing", instruction: "")
+            }
+        }
+    }
+
+    /// Stops every live conversation (used when switching hosts / disconnecting).
+    public func stopAllStreams(api: APIClient?, abortRemote: Bool) {
+        var seen = Set<ObjectIdentifier>()
+        var targets: [ConversationState] = [activeState]
+        for state in sessionStates.values { targets.append(state) }
+        for state in targets {
+            let oid = ObjectIdentifier(state)
+            guard !seen.contains(oid) else { continue }
+            seen.insert(oid)
+            stopStreamingState(state, api: api, abortRemote: abortRemote)
+        }
+    }
+
+    private func stopStreamingState(_ state: ConversationState, api: APIClient?, abortRemote: Bool) {
+        state.streamTask?.cancel()
+        state.streamTask = nil
+        state.flushTask?.cancel()
+        state.flushTask = nil
+        state.timerTask?.cancel()
+        state.timerTask = nil
+        if abortRemote, let api, state.isStreaming, let sid = state.sessionId {
             Task {
                 try? await api.steerSession(id: sid, mode: "abort_executing", instruction: "")
             }
         }
-        isStreaming = false
-        isThinkingPhase = false
+        state.isStreaming = false
+        state.isThinkingPhase = false
     }
 
-    private func startElapsedTimer(assistantId: String) {
-        timerTask?.cancel()
-        timerTask = Task { [weak self] in
+    private func startElapsedTimer(for state: ConversationState, assistantId: String) {
+        state.timerTask?.cancel()
+        state.timerTask = Task { [weak state] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard let self, self.isStreaming, let start = self.turnStartedAt else { break }
-                if let idx = self.messages.firstIndex(where: { $0.id == assistantId }) {
-                    self.messages[idx].elapsedSeconds = Int(Date().timeIntervalSince(start))
+                guard let state, state.isStreaming, let start = state.turnStartedAt else { break }
+                if let idx = state.messages.firstIndex(where: { $0.id == assistantId }) {
+                    state.messages[idx].elapsedSeconds = Int(Date().timeIntervalSince(start))
                 }
             }
         }
     }
 
-    private func throttledReparse(index: Int) {
-        guard messages.indices.contains(index) else { return }
-        let now = ContinuousClock.now
-        if now - lastReparseTime >= .milliseconds(55) {
-            lastReparseTime = now
-            messages[index].reparse()
+    private func startFlushLoop(for state: ConversationState, assistantId: String) {
+        state.flushTask?.cancel()
+        state.flushTask = Task { [weak state] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(33))
+                guard let state, state.isStreaming else { break }
+                guard state.streamMessageId == assistantId, !state.streamBuffer.isEmpty else { continue }
+                guard let idx = state.messages.firstIndex(where: { $0.id == assistantId }) else { continue }
+                let chunk = state.streamBuffer
+                state.streamBuffer = ""
+                state.messages[idx].content += chunk
+                state.messages[idx].reparse()
+            }
         }
     }
 
-    private func finishStream(assistantId: String, sessionId: String, store: AppStore, errorText: String?, turnId: UUID, userStopped: Bool = false) {
-        // 只有本轮仍是「当前回合」时才允许清空全局流状态：
-        // 防止用户「停止后立刻发下一条」时，上一轮迟到的收尾把新回合的 streamTask / isStreaming 一起清掉。
-        let isCurrentTurn = (activeTurnId == turnId)
+    private func flushStreamBuffer(state: ConversationState) {
+        guard !state.streamBuffer.isEmpty else { return }
+        let chunk = state.streamBuffer
+        state.streamBuffer = ""
+        guard let id = state.streamMessageId,
+              let idx = state.messages.firstIndex(where: { $0.id == id }) else { return }
+        state.messages[idx].content += chunk
+        state.messages[idx].reparse()
+    }
+
+    private func finishStream(state: ConversationState, assistantId: String, sessionId: String, store: AppStore, errorText: String?, turnId: UUID, userStopped: Bool = false) {
+        flushStreamBuffer(state: state)
+        state.flushTask?.cancel()
+        state.flushTask = nil
+
+        let isCurrentTurn = (state.activeTurnId == turnId)
         if isCurrentTurn {
-            activeTurnId = nil
-            timerTask?.cancel()
-            timerTask = nil
-            streamTask = nil
-            isStreaming = false
-            isThinkingPhase = false
-            currentPhaseLabel = ""
-            store.runningSessionIDs.remove(sessionId)
-        } else if self.sessionId != sessionId {
-            // 上一轮迟到的收尾：只要当前已不在同一会话，仍要摘掉旧会话的「运行中」标记，
-            // 但绝不碰新回合的 streamTask / timerTask / isStreaming。
-            store.runningSessionIDs.remove(sessionId)
+            state.activeTurnId = nil
+            state.timerTask?.cancel()
+            state.timerTask = nil
+            state.streamTask = nil
+            state.isStreaming = false
+            state.isThinkingPhase = false
+            state.currentPhaseLabel = ""
         }
+        store.runningSessionIDs.remove(sessionId)
 
-        if let idx = messages.firstIndex(where: { $0.id == assistantId }) {
-            messages[idx].isStreaming = false
+        if let idx = state.messages.firstIndex(where: { $0.id == assistantId }) {
+            state.messages[idx].isStreaming = false
             if let errorText, !errorText.isEmpty, !userStopped {
-                messages[idx].content += (messages[idx].content.isEmpty ? "" : "\n\n") + "连接中断：\(errorText)"
+                state.messages[idx].content += (state.messages[idx].content.isEmpty ? "" : "\n\n") + "连接中断：\(errorText)"
             }
-            messages[idx].reparse()
+            state.messages[idx].reparse()
             if foldFinishedTurns && !userStopped {
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-                    messages[idx].isWorkExpanded = false
+                if activeState === state {
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                        state.messages[idx].isWorkExpanded = false
+                    }
+                } else {
+                    state.messages[idx].isWorkExpanded = false
                 }
             }
-            for p in messages[idx].mentionedFiles where !sessionFiles.contains(p) {
-                sessionFiles.append(p)
+            for p in state.messages[idx].mentionedFiles where !state.files.contains(p) {
+                state.files.append(p)
             }
         }
-        if isCurrentTurn && !userStopped {
-            HapticsEngine.replyDone(store.prefs)
+        if activeState === state {
+            if isCurrentTurn && !userStopped {
+                HapticsEngine.replyDone(store.prefs)
+            }
         }
-        Task {
+        Task { [weak self, weak state] in
             await store.refreshSessionsOnly()
             await store.refreshOutboxOnly()
-            // Sync exact rawMessageIndex after turn completes so future edits hit exact server offset
-            if let api = store.api, self.activeTurnId == nil, self.sessionId == sessionId,
+            guard let self, let state, let api = store.api else { return }
+            if state.activeTurnId == nil, state.sessionId == sessionId,
                let detail = try? await api.getSession(id: sessionId) {
-                await MainActor.run {
-                    guard self.sessionId == sessionId, self.activeTurnId == nil else { return }
-                    let serverUserIndices = detail.messages.enumerated().compactMap { $0.element.role == "user" ? $0.offset : nil }
-                    var userSeen = 0
-                    for mIdx in self.messages.indices where self.messages[mIdx].role == "user" {
-                        if userSeen < serverUserIndices.count {
-                            self.messages[mIdx].rawMessageIndex = serverUserIndices[userSeen]
-                        }
-                        userSeen += 1
+                guard state.activeTurnId == nil, state.sessionId == sessionId else { return }
+                let serverUserIndices = detail.messages.enumerated().compactMap { $0.element.role == "user" ? $0.offset : nil }
+                var userSeen = 0
+                for mIdx in state.messages.indices where state.messages[mIdx].role == "user" {
+                    if userSeen < serverUserIndices.count {
+                        state.messages[mIdx].rawMessageIndex = serverUserIndices[userSeen]
                     }
+                    userSeen += 1
                 }
+                SessionDiskCache.save(id: sessionId, detail: detail, grants: state.grants)
             }
         }
     }

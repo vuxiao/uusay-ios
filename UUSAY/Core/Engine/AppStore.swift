@@ -217,7 +217,8 @@ public final class AppStore {
         }
         KeychainStore.saveProfiles(nodes)
         KeychainStore.saveActiveNodeId(node.id)
-        if chat.isStreaming { chat.stopStreaming(api: api) }
+        await chat.stopAllStreamsAndAbort(api: api)
+        chat.resetAll(prefs: prefs)
         stopSpeechHandler?()
         voice.cancel()
         activeNode = node
@@ -228,7 +229,6 @@ public final class AppStore {
         path = NavigationPath()
         resetServerScopedState()
         loadSWRCache(nodeId: node.id)
-        chat.resetDraft(prefs: prefs)
         showToast("已连接到 \(node.name)")
         await refreshAll()
     }
@@ -254,7 +254,8 @@ public final class AppStore {
         }
         stopSpeechHandler?()
         voice.cancel()
-        if chat.isStreaming { chat.stopStreaming(api: api) }
+        await chat.stopAllStreamsAndAbort(api: api)
+        chat.resetAll(prefs: prefs)
         activeNode = node
         KeychainStore.saveActiveNodeId(node.id)
         api = APIClient(baseURL: node.baseURL, token: token)
@@ -262,7 +263,6 @@ public final class AppStore {
         loadSWRCache(nodeId: node.id)
         activeTab = .chat
         path = NavigationPath()
-        chat.resetDraft(prefs: prefs)
         withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
             isSidebarOpen = false
             isSidebarSearchActive = false
@@ -273,7 +273,7 @@ public final class AppStore {
     public func disconnectActiveNode() async {
         stopSpeechHandler?()
         voice.cancel()
-        await chat.stopStreamingAndAbort(api: api)
+        await chat.stopAllStreamsAndAbort(api: api)
         if let api { await api.logout() }
         if let node = activeNode {
             KeychainStore.deleteToken(forNodeId: node.id)
@@ -286,7 +286,7 @@ public final class AppStore {
         KeychainStore.saveActiveNodeId(nil)
         activeTab = .chat
         path = NavigationPath()
-        chat.resetDraft(prefs: prefs)
+        chat.resetAll(prefs: prefs)
         showConnectSheet = true
     }
 
@@ -433,9 +433,7 @@ public final class AppStore {
             sessions.removeAll { $0.id == summary.id }
             prefs.pinnedSessionIDs.removeAll { $0 == summary.id }
             prefs.customSessionTitles.removeValue(forKey: summary.id)
-            if chat.sessionId == summary.id {
-                chat.resetDraft(prefs: prefs)
-            }
+            chat.forgetSession(id: summary.id)
             saveSWRCache()
             showToast("已删除对话")
         } catch {

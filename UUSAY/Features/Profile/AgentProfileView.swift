@@ -210,7 +210,6 @@ public struct MemoryEditorView: View {
 
     public var body: some View {
         ZStack(alignment: .top) {
-            UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea()
 
             VStack(spacing: 12) {
                 Picker("类型", selection: $selectedSlot) {

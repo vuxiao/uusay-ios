@@ -22,14 +22,15 @@ public struct ComposerIslandView: View {
     @Binding var isPlusExpanded: Bool
 
     @Namespace private var glassNS
-    @State private var trayHeight: CGFloat = 0
+    @Namespace private var mediaNS
     @State private var showCamera = false
+    @State private var showPhotosSheet = false
     @State private var showScanner = false
     @State private var showFileImporter = false
     @State private var showHostFilePicker = false
-    @State private var photoItems: [PhotosPickerItem] = []
-    @State private var showInlinePhotosPicker = false
     @State private var lightbox: LightboxTarget?
+    @State private var cameraDetent: PresentationDetent = .fraction(0.62)
+    @State private var photosDetent: PresentationDetent = .fraction(0.72)
 
     // Press-and-hold voice gesture state
     @State private var holdDetectTask: Task<Void, Never>?
@@ -41,7 +42,7 @@ public struct ComposerIslandView: View {
     }
 
     private static var revealSpring: Animation { .spring(response: 0.38, dampingFraction: 0.86) }
-    private static var contentSpring: Animation { .spring(response: 0.34, dampingFraction: 0.86) }
+    private static var contentSpring: Animation { .snappy(duration: 0.26, extraBounce: 0.02) }
     private static let shellRadius: CGFloat = 28
 
     private var shellShape: RoundedRectangle {
@@ -56,6 +57,12 @@ public struct ComposerIslandView: View {
         !store.chat.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.chat.attachments.isEmpty
     }
 
+    /// Idle = short capsule (+ / text / mic). Focus, draft text, attachments,
+    /// editing, streaming or the + tray reveal the wider permission/send controls.
+    private var showsExpandedControls: Bool {
+        isInputFocused || store.chat.isEditing || canSend || isPlusExpanded || store.chat.isStreaming || store.voice.isRecording
+    }
+
     public var body: some View {
         @Bindable var chat = store.chat
 
@@ -66,9 +73,12 @@ public struct ComposerIslandView: View {
                     editBanner
                 }
 
-                // Height-revealed `+` tray: always in the hierarchy so its natural height is measured,
-                // clipped to 0 when collapsed and unveiled upward from the input row's top edge when expanded.
-                plusTrayReveal
+                // Natural-height `+` tray: inserted only while expanded, so no geometry
+                // measurement writes back into layout and the shell cannot oscillate.
+                if isPlusExpanded {
+                    integratedPlusTray
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
 
                 // Attachment Thumbnail Preview Strip
                 if !chat.attachments.isEmpty {
@@ -80,23 +90,14 @@ public struct ComposerIslandView: View {
                 // The single permanent input row: normal ↔ voice recording stays inside this same row.
                 inputRow
             }
+            .animation(Self.contentSpring, value: showsExpandedControls)
             .animation(Self.contentSpring, value: chat.attachments.count)
-            .animation(Self.contentSpring, value: chat.isEditing)
-            .animation(.easeInOut(duration: 0.16), value: store.voice.isRecording)
-            // 兜底：无论从哪里把 isPlusExpanded 置回 false（新建对话、切会话、侧栏等），
-            // 高度揭示与加号旋转都走同一套展开/收起弹簧，不会出现「啪」地瞬收。
-            .animation(Self.revealSpring, value: isPlusExpanded)
-            .clipShape(shellShape)
             .uusayGlassRect(cornerRadius: Self.shellRadius, interactive: false)
             .glassEffectID("composer-shell", in: glassNS)
         }
         .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 6)
-        .onChange(of: photoItems) { _, newItems in
-            guard !newItems.isEmpty else { return }
-            Task { await loadPhotos(newItems) }
-        }
         .onChange(of: store.voice.autoCommittedText) { _, autoText in
             // 系统识别自行收尾时，把已识别出的文字自动落回输入框，避免语音条消失、内容丢失。
             guard let autoText, !autoText.isEmpty else { return }
@@ -114,12 +115,24 @@ public struct ComposerIslandView: View {
                 isInputFocused = true
             }
         }
-        .photosPicker(isPresented: $showInlinePhotosPicker, selection: $photoItems, maxSelectionCount: 10, matching: .images)
-        .fullScreenCover(isPresented: $showCamera) {
-            CameraPickerView { data, name in
+        .sheet(isPresented: $showCamera, onDismiss: { closePlus() }) {
+            CameraHalfSheetView { data, name in
                 store.chat.attachments.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
             }
-            .ignoresSafeArea()
+            .presentationDetents([.fraction(0.62), .large], selection: $cameraDetent)
+            .presentationCornerRadius(40)
+            .presentationDragIndicator(.hidden)
+            .presentationBackground(.black)
+            .navigationTransition(.zoom(sourceID: "camera-entry", in: mediaNS))
+        }
+        .sheet(isPresented: $showPhotosSheet, onDismiss: { closePlus() }) {
+            PhotosHalfSheetView { attachments in
+                store.chat.attachments.append(contentsOf: attachments)
+            }
+            .presentationDetents([.fraction(0.72), .large], selection: $photosDetent)
+            .presentationCornerRadius(40)
+            .presentationDragIndicator(.hidden)
+            .navigationTransition(.zoom(sourceID: "photos-entry", in: mediaNS))
         }
         .fullScreenCover(isPresented: $showScanner) {
             DocumentScannerView { pages in
@@ -255,17 +268,19 @@ public struct ComposerIslandView: View {
             .padding(.vertical, 10)
             .frame(minHeight: 44)
 
-            if !chat.isEditing {
-                permissionChip
-                micControlButton
-            }
-
-            if chat.isEditing {
-                confirmEditOrbButton
-            } else if chat.isStreaming && !canSend {
-                stopOrbButton
+            if showsExpandedControls {
+                if !chat.isEditing {
+                    permissionChip
+                }
+                if chat.isEditing {
+                    confirmEditOrbButton
+                } else if chat.isStreaming && !canSend {
+                    stopOrbButton
+                } else {
+                    sendOrbButton(enabled: canSend)
+                }
             } else {
-                sendOrbButton(enabled: canSend)
+                micControlButton
             }
         }
         .padding(.horizontal, 6)
@@ -311,32 +326,18 @@ public struct ComposerIslandView: View {
         .accessibilityLabel("切换权限模式")
     }
 
-    // MARK: - Height-Revealed `+` Tray (inside the very same shell)
-
-    private var plusTrayReveal: some View {
-        integratedPlusTray
-            .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-                if newHeight > 1, abs(newHeight - trayHeight) > 0.5 {
-                    trayHeight = newHeight
-                }
-            }
-            .frame(height: isPlusExpanded ? trayHeight : 0, alignment: .bottom)
-            .clipped()
-            .opacity(isPlusExpanded ? 1 : 0)
-            .allowsHitTesting(isPlusExpanded)
-            .accessibilityHidden(!isPlusExpanded)
-    }
+    // MARK: - `+` Tray (inside the very same shell, natural height)
 
     private var integratedPlusTray: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 trayTile("照片", symbol: "photo.on.rectangle") {
-                    closePlus()
-                    showInlinePhotosPicker = true
+                    isInputFocused = false
+                    showPhotosSheet = true
                 }
+                .matchedTransitionSource(id: "photos-entry", in: mediaNS)
+
                 trayTile("拍照", symbol: "camera") {
-                    closePlus()
                     isInputFocused = false
                     if UIImagePickerController.isSourceTypeAvailable(.camera) {
                         showCamera = true
@@ -344,6 +345,7 @@ public struct ComposerIslandView: View {
                         store.showToast("当前设备不支持相机", isError: true)
                     }
                 }
+                .matchedTransitionSource(id: "camera-entry", in: mediaNS)
                 trayTile("文件", symbol: "paperclip") {
                     closePlus()
                     showFileImporter = true
@@ -733,16 +735,6 @@ public struct ComposerIslandView: View {
         }
     }
 
-    private func loadPhotos(_ items: [PhotosPickerItem]) async {
-        for item in items {
-            guard let raw = try? await item.loadTransferable(type: Data.self) else { continue }
-            // 相册原图可能是 HEIC：统一转码并缩到 2048px 内的 JPEG，避免「.jpg 扩展名 + HEIC 字节」被上游拒收。
-            let data = UIImage(data: raw)?.uusayJPEGData() ?? raw
-            let name = "img_\(Int(Date().timeIntervalSince1970))_\(Int.random(in: 100...999)).jpg"
-            store.chat.attachments.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
-        }
-        photoItems = []
-    }
 }
 
 private struct AttachmentThumbnailView: View {
