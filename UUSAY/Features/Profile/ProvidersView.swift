@@ -318,6 +318,15 @@ private struct ProviderEditSheet: View {
                         .padding(.horizontal, 16).padding(.vertical, 11)
                 }
             }
+            .onChange(of: proto) { _, newProto in
+                // 新增接口时切换协议，自动把仍为默认值的地址换成对应官方地址；手动改过就不动。
+                guard provider == nil else { return }
+                let openAIDefault = "https://api.openai.com/v1"
+                let anthropicDefault = "https://api.anthropic.com"
+                if baseURL.isEmpty || baseURL == openAIDefault || baseURL == anthropicDefault {
+                    baseURL = newProto == "anthropic" ? anthropicDefault : openAIDefault
+                }
+            }
             .onAppear {
                 if let p = provider {
                     id = p.id

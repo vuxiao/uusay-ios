@@ -133,13 +133,14 @@ public struct FileExplorerView: View {
                                     .font(.caption.monospaced())
                                     .foregroundStyle(bm == currentPath ? .primary : .secondary)
                                     .padding(.horizontal, 11)
-                                    .padding(.vertical, 6)
+                                    .frame(minHeight: 34)
                                     .background(
                                         Capsule().fill(bm == currentPath ? UUSAYTheme.cardBackground(scheme) : UUSAYTheme.subtleFill(scheme))
                                     )
                                     .overlay(
                                         Capsule().strokeBorder(bm == currentPath ? Color.primary.opacity(0.4) : Color.clear, lineWidth: 0.75)
                                     )
+                                    .contentShape(Capsule())
                             }
                             .buttonStyle(.plain)
                         }
@@ -160,8 +161,11 @@ public struct FileExplorerView: View {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 36)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("清除筛选")
                     }
                 }
                 .padding(.horizontal, 12)
@@ -262,6 +266,9 @@ public struct FileExplorerView: View {
                         }
                     }
                 }
+                .opacity(isLoading ? 0.55 : 1)
+                .allowsHitTesting(!isLoading)
+                .animation(.easeInOut(duration: 0.16), value: isLoading)
             }
         }
         .fileImporter(isPresented: $showUploadImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in

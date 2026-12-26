@@ -217,6 +217,9 @@ public final class AppStore {
         }
         KeychainStore.saveProfiles(nodes)
         KeychainStore.saveActiveNodeId(node.id)
+        if chat.isStreaming { chat.stopStreaming(api: api) }
+        stopSpeechHandler?()
+        voice.cancel()
         activeNode = node
         api = client
         isLocked = false
@@ -251,6 +254,7 @@ public final class AppStore {
         }
         stopSpeechHandler?()
         voice.cancel()
+        if chat.isStreaming { chat.stopStreaming(api: api) }
         activeNode = node
         KeychainStore.saveActiveNodeId(node.id)
         api = APIClient(baseURL: node.baseURL, token: token)
@@ -269,6 +273,7 @@ public final class AppStore {
     public func disconnectActiveNode() async {
         stopSpeechHandler?()
         voice.cancel()
+        await chat.stopStreamingAndAbort(api: api)
         if let api { await api.logout() }
         if let node = activeNode {
             KeychainStore.deleteToken(forNodeId: node.id)

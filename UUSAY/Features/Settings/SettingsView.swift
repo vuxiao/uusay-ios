@@ -3,6 +3,7 @@ import SwiftUI
 public struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @State private var showDisconnectConfirm = false
 
     public init() {}
 
@@ -129,8 +130,7 @@ public struct SettingsView: View {
                     UUSAYCardDivider(leadingInset: 54)
 
                     Button {
-                        dismiss()
-                        Task { await store.disconnectActiveNode() }
+                        showDisconnectConfirm = true
                     } label: {
                         UUSAYRowContent(icon: "rectangle.portrait.and.arrow.right", title: "断开当前主机", tint: .red)
                     }
@@ -138,6 +138,15 @@ public struct SettingsView: View {
                 }
             }
             .uusayNavigationDestinations()
+        }
+        .confirmationDialog("断开当前主机？", isPresented: $showDisconnectConfirm, titleVisibility: .visible) {
+            Button("断开连接", role: .destructive) {
+                dismiss()
+                Task { await store.disconnectActiveNode() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("本机会退出当前主机连接并清除本地缓存的登录凭据；重新连接时需再次输入访问令牌。")
         }
     }
 }

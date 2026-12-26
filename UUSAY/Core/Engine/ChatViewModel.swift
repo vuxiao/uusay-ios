@@ -731,7 +731,7 @@ public final class ChatViewModel {
                 sessionFiles.append(p)
             }
         }
-        if !userStopped {
+        if isCurrentTurn && !userStopped {
             HapticsEngine.replyDone(store.prefs)
         }
         Task {
@@ -812,6 +812,10 @@ public final class ChatViewModel {
 
     public func compactSession(store: AppStore) async {
         guard let api = store.api, let sid = sessionId else { return }
+        guard !isStreaming else {
+            store.showToast("回复生成中，请先停止再压缩上下文", isError: true)
+            return
+        }
         do {
             _ = try await api.compactSession(id: sid)
             store.showToast("已整理压缩长对话上下文")

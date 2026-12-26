@@ -73,7 +73,8 @@ public struct ComposerIslandView: View {
                 // Attachment Thumbnail Preview Strip
                 if !chat.attachments.isEmpty {
                     attachmentStrip
-                        .padding(.top, 8)
+                        .padding(.top, 6)
+                        .padding(.bottom, 8)
                 }
 
                 // The single permanent input row: normal ↔ voice recording stays inside this same row.
@@ -97,9 +98,18 @@ public struct ComposerIslandView: View {
             // 系统识别自行收尾时，把已识别出的文字自动落回输入框，避免语音条消失、内容丢失。
             guard let autoText, !autoText.isEmpty else { return }
             store.voice.autoCommittedText = nil
+            // 若识别是在按住说话期间自行收尾，语音行会立刻切回普通输入行；
+            // 这里同步复位长按状态，避免旧手势的 onEnded 不再到达而让下一次按住失灵。
+            holdDetectTask?.cancel()
+            holdDetectTask = nil
+            didTriggerHold = false
             let cur = store.chat.inputText
             store.chat.inputText = cur.isEmpty ? autoText : "\(cur) \(autoText)"
-            isInputFocused = true
+            if store.prefs.voiceAutoSend {
+                Task { await store.chat.send(store: store) }
+            } else {
+                isInputFocused = true
+            }
         }
         .photosPicker(isPresented: $showInlinePhotosPicker, selection: $photoItems, maxSelectionCount: 10, matching: .images)
         .fullScreenCover(isPresented: $showCamera) {
@@ -676,7 +686,7 @@ public struct ComposerIslandView: View {
                         .offset(x: 12, y: -12)
                         .accessibilityLabel("移除附件 \(att.filename)")
                     }
-                    .padding(.top, 12)
+                    .padding(.top, 10)
                     .padding(.trailing, 6)
                 }
             }
@@ -797,7 +807,7 @@ private struct HostFileQuickAttachSheet: View {
                         }
                     }
 
-                    if loading && entries.isEmpty {
+                    if loading {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 24)
