@@ -78,9 +78,7 @@ public struct TerminalView: View {
                     .padding(.top, 10)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .scrollEdgeEffectStyle(.soft, for: .top)
-                .scrollEdgeEffectStyle(.soft, for: .bottom)
-                .ignoresSafeArea(.container, edges: .top)
+                .scrollEdgeEffectHidden(true, for: .all)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     terminalHeader
                 }
@@ -222,6 +220,8 @@ public struct TerminalView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
         }
+        .padding(.top, 22)
+        .uusayBottomChromeBackdrop()
     }
 
     private func runCommand() async {

@@ -88,8 +88,9 @@ public struct ChatScreen: View {
                     }
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .scrollEdgeEffectStyle(.soft, for: .top)
-                .scrollEdgeEffectStyle(.soft, for: .bottom)
+                // Own Gaussian frosted bands live behind the top bar and the bottom composer;
+                // hide the native scroll edge effect (broken/transparent on iOS 27 .soft).
+                .scrollEdgeEffectHidden(true, for: .all)
                 // 只让「用户自己拖动/惯性滚动」改变贴底状态；键盘弹起、输入岛展开或
                 // 流式追加导致的内容位移不会被误判成「用户滑走了」，避免键盘弹起时不再自动回底。
                 .onScrollPhaseChange { _, newPhase in
@@ -115,7 +116,6 @@ public struct ChatScreen: View {
                         store.chat.isUserScrolledUp = false
                     }
                 }
-                .ignoresSafeArea(.container, edges: .top)
                 // 点击回调只挂在滚动内容区域上（在 safeAreaInset 之前），
                 // 这样点输入岛空白、顶栏空白或快滚球不会意外收起键盘 / 关闭附件面板。
                 .onTapGesture {
@@ -254,6 +254,10 @@ public struct ChatScreen: View {
                     }
                 }
         }
+        // Space above the orb / island is the progressive fade-out tail of the Gaussian
+        // backdrop; the band itself continues behind the home indicator.
+        .padding(.top, 26)
+        .uusayBottomChromeBackdrop()
         .onChange(of: composerHeight) { _, _ in
             // Keep the conversation glued to the rising input island while the tray / input
             // grows or shrinks, using the same spring as the reveal.
@@ -457,6 +461,8 @@ public struct ChatScreen: View {
             .padding(.top, 4)
             .padding(.bottom, 8)
         }
+        .padding(.bottom, 20)
+        .uusayTopChromeBackdrop()
     }
 
     // MARK: - Calm Empty Draft State

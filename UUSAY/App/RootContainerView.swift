@@ -39,11 +39,14 @@ public struct RootContainerView: View {
 
     @State private var dragOffset: CGFloat = 0
     @State private var isDragging = false
+    @State private var metrics = UUSAYWindowMetrics()
+    @State private var keyboard = KeyboardObserver()
 
     public init() {}
 
     public var body: some View {
         @Bindable var appStore = store
+        let bottomInset = keyboard.isVisible ? 0 : metrics.bottom
 
         ZStack {
             UUSAYTheme.surfaceBackground(scheme)
@@ -54,24 +57,37 @@ public struct RootContainerView: View {
                 let rawProgress = ((store.isSidebarOpen ? sidebarWidth : 0) + dragOffset) / sidebarWidth
                 let progress = max(0, min(1, rawProgress))
                 let cardTranslateX = progress * sidebarWidth
-                let cardCornerRadius = progress * UUSAYTheme.drawerCardRadius
+                let cardCornerRadius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
 
                 ZStack(alignment: .leading) {
                     // Full-height unified sidebar canvas behind the pushed workspace card
                     CommandSidebarView()
                         .frame(width: sidebarWidth, height: geo.size.height)
+                        .safeAreaPadding(.top, metrics.top)
+                        .safeAreaPadding(.bottom, bottomInset)
+                        .safeAreaPadding(.leading, metrics.leading)
                         .opacity(0.72 + 0.28 * progress)
                         .offset(x: -18 * (1 - progress))
                         .allowsHitTesting(progress > 0.15)
 
-                    // Active Workspace Card (edge-to-edge full height, zero white seam!)
+                    // Active Workspace Card (true edge-to-edge full height, zero white seam!)
+                    //
+                    // NOTE: deliberately no `.clipShape` on the NavigationStack. A clipping
+                    // ancestor disables Liquid Glass backdrop sampling for every descendant,
+                    // which previously made every header button / composer turn into flat
+                    // transparent plastic with legible text bleeding through. The rounded
+                    // drawer corners are instead painted by a four-corner "bite" overlay
+                    // that never touches the glass render tree.
                     NavigationStack(path: $appStore.path) {
                         activeWorkspaceRoot
                             .uusayNavigationDestinations()
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
+                    .safeAreaPadding(.top, metrics.top)
+                    .safeAreaPadding(.bottom, bottomInset)
+                    .safeAreaPadding(.leading, metrics.leading)
+                    .safeAreaPadding(.trailing, metrics.trailing)
                     .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
-                    .clipShape(RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous))
                     .overlay {
                         if progress > 0.01 {
                             Color.black
@@ -89,6 +105,13 @@ public struct RootContainerView: View {
                         if progress > 0.02 {
                             RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
                                 .strokeBorder(UUSAYTheme.hairline(scheme).opacity(progress), lineWidth: 0.75)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .overlay {
+                        if progress > 0.005 {
+                            DrawerCornerBiteShape(radius: cardCornerRadius)
+                                .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
                                 .allowsHitTesting(false)
                         }
                     }
@@ -135,10 +158,11 @@ public struct RootContainerView: View {
                     )
                 }
             }
-            // NOTE: deliberately NO `.ignoresSafeArea()` here. The geometry reader now reports
-            // the real safe-area bounds, and every screen below inherits proper top / bottom /
-            // keyboard safe areas (native Liquid Glass keyboard avoidance, home-indicator
-            // clearance, status-bar clearance) instead of the old hand-computed paddings.
+            // True edge-to-edge workspace: the geometry reader fills the physical screen
+            // (container safe area only — the keyboard region is still handled by SwiftUI),
+            // and the real status-bar / home-indicator insets are re-injected above and
+            // below so every screen lays out against the real device chrome.
+            .ignoresSafeArea(.container, edges: .all)
 
             // Full-width Liquid Glass Search Overlay (keeps peeking right workspace completely still!)
             if store.isSidebarSearchActive {
@@ -189,6 +213,9 @@ public struct RootContainerView: View {
         .sheet(isPresented: $appStore.showConnectSheet) {
             ConnectServerView()
         }
+        .onAppear {
+            metrics.refresh()
+        }
         .task {
             if store.isConnected {
                 await store.refreshAll()
@@ -210,5 +237,27 @@ public struct RootContainerView: View {
         case .agentProfile:
             AgentProfileView(isWorkspaceRoot: true)
         }
+    }
+}
+
+/// Even-odd filled rectangle minus a rounded rectangle: paints only the four little
+/// corner regions outside the rounded card, revealing the sidebar canvas underneath.
+private struct DrawerCornerBiteShape: Shape {
+    var radius: CGFloat
+
+    var animatableData: CGFloat {
+        get { radius }
+        set { radius = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect)
+        path.addRoundedRect(
+            in: rect,
+            cornerSize: CGSize(width: radius, height: radius),
+            style: .continuous
+        )
+        return path
     }
 }

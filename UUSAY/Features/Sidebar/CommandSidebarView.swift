@@ -163,8 +163,7 @@ public struct CommandSidebarView: View {
                 .padding(.bottom, 16)
             }
             .scrollIndicators(.hidden)
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .scrollEdgeEffectHidden(true, for: .all)
             .refreshable {
                 await store.refreshAll()
             }
@@ -241,6 +240,8 @@ public struct CommandSidebarView: View {
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 8)
+        .padding(.bottom, 20)
+        .uusayTopChromeBackdrop()
     }
 
     private var sidebarDock: some View {
@@ -293,6 +294,8 @@ public struct CommandSidebarView: View {
             .padding(.top, 4)
             .padding(.bottom, 6)
         }
+        .padding(.top, 22)
+        .uusayBottomChromeBackdrop()
     }
 
     private func historySectionHeader(_ title: String) -> some View {
