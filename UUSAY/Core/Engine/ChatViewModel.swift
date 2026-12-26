@@ -923,7 +923,7 @@ public final class ChatViewModel {
                 return assistants.last?.content
             }
 
-            func localBubbleIsEmpty() -> Bool {
+            @MainActor func localBubbleIsEmpty() -> Bool {
                 guard state.sessionId == sessionId,
                       state.messages.last?.id == assistantId,
                       let idx = state.messages.firstIndex(where: { $0.id == assistantId }) else { return false }
