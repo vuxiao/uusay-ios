@@ -74,24 +74,28 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release v1.0.0
+      - name: Publish GitHub Release v2.0.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           SHA256="$(awk '{print $1}' UUSAY.ipa.sha256)"
-          NOTES="UUSAY Native iOS 26/27 (Liquid Glass) — 未签名自签安装包
+          NOTES="UUSAY Native v2.0.0 (iOS 26/27 Liquid Glass) — 未签名自签安装包
 
+          - 全新旗舰「破界星轨」桌面图标与 App 内矢量徽标统一
+          - 根治输入框无法输入、语音闪退、新对话下标越界闪退及设置页子菜单点不动
+          - 统一全站视觉语言、渐进式高斯模糊、一体化展开 + 栏与全屏液态玻璃键盘折射
+          - 侧栏空间因果重构（从哪进回哪去）、头像直达设置、全宽搜索页
+          - 支持苹果原生蓝色拖拽选区、引用追问与消息修改重新生成
           - 下载 **UUSAY.ipa** 后可用 SideStore / AltStore / Sideloadly / 轻松签 / ESign 自签安装
-          - 首次打开输入你的服务器地址与管理员口令，凭证仅加密保存在本机 iPhone Keychain 中（仓库与安装包内不含任何密钥或地址）
           - Build commit: \`${{ github.sha }}\`
           - SHA-256: \`${SHA256}\`"
 
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 UUSAY.ipa UUSAY.ipa.sha256 --clobber
-            gh release edit v1.0.0 --title "UUSAY Native v1.0.0 (iOS 26/27)" --notes "$NOTES"
+          if gh release view v2.0.0 >/dev/null 2>&1; then
+            gh release upload v2.0.0 UUSAY.ipa UUSAY.ipa.sha256 --clobber
+            gh release edit v2.0.0 --title "UUSAY Native v2.0.0 (iOS 26/27)" --notes "$NOTES"
           else
-            gh release create v1.0.0 UUSAY.ipa UUSAY.ipa.sha256 \
-              --title "UUSAY Native v1.0.0 (iOS 26/27)" \
+            gh release create v2.0.0 UUSAY.ipa UUSAY.ipa.sha256 \
+              --title "UUSAY Native v2.0.0 (iOS 26/27)" \
               --notes "$NOTES" \
               --target "${{ github.sha }}"
           fi

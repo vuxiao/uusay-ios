@@ -5,7 +5,8 @@ public struct ChatScreen: View {
     @Environment(\.colorScheme) private var scheme
 
     @FocusState private var isInputFocused: Bool
-    @State private var showSessionPopover = false
+    @State private var keyboard = KeyboardObserver()
+    @State private var composerHeight: CGFloat = 68
     @State private var showSessionFilesSheet = false
     @State private var showRenameAlert = false
     @State private var renameText = ""
@@ -13,13 +14,14 @@ public struct ChatScreen: View {
     public init() {}
 
     public var body: some View {
-        @Bindable var chat = store.chat
+        let chat = store.chat
+        let bottomMargin = max(0, keyboard.height) + composerHeight + 22
 
         ZStack(alignment: .top) {
             UUSAYTheme.surfaceBackground(scheme)
                 .ignoresSafeArea()
 
-            // Living Aurora Wash behind top Liquid Glass buttons when thinking/executing
+            // Living Aurora Wash behind top Liquid Glass chrome when thinking/executing
             AuroraThinkingWash(
                 active: chat.isThinkingPhase || chat.isStreaming,
                 mode: store.autonomyMode,
@@ -27,63 +29,100 @@ public struct ChatScreen: View {
             )
             .ignoresSafeArea(edges: .top)
 
-            // Scrollable Message Stream
+            // Edge-to-Edge ScrollView flowing directly behind the translucent iOS 26 Liquid Glass keyboard!
             ScrollViewReader { proxy in
                 ScrollView {
                     if chat.messages.isEmpty {
                         emptyWelcomeView
-                            .containerRelativeFrame(.vertical)
+                            .frame(minHeight: 420)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 96)
                     } else {
                         LazyVStack(alignment: .leading, spacing: 18) {
-                            ForEach(Array(chat.messages.enumerated()), id: \.element.id) { idx, _ in
-                                MessageRowView(message: $chat.messages[idx], messageIndex: idx)
-                                    .id(chat.messages[idx].id)
+                            ForEach(chat.messages) { msg in
+                                MessageRowView(
+                                    message: msg,
+                                    onToggleWork: {
+                                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                                            store.chat.toggleWorkExpanded(messageId: msg.id)
+                                        }
+                                    },
+                                    onEditUserMessage: {
+                                        HapticsEngine.button(store.prefs, style: .light)
+                                        store.chat.beginEditing(messageId: msg.id)
+                                        isInputFocused = true
+                                    },
+                                    onQuoteText: { selected in
+                                        HapticsEngine.button(store.prefs, style: .light)
+                                        let quoteBlock = selected
+                                            .components(separatedBy: "\n")
+                                            .prefix(6)
+                                            .map { "> \($0)" }
+                                            .joined(separator: "\n")
+                                        let cur = store.chat.inputText
+                                        store.chat.inputText = cur.isEmpty ? "\(quoteBlock)\n\n" : "\(cur)\n\(quoteBlock)\n\n"
+                                        isInputFocused = true
+                                    },
+                                    onFork: {
+                                        Task { await store.chat.forkAt(messageId: msg.id, store: store) }
+                                    },
+                                    onRetry: {
+                                        Task { await store.chat.retryLast(store: store) }
+                                    }
+                                )
+                                .id(msg.id)
                             }
                             Color.clear
-                                .frame(height: 18)
+                                .frame(height: 12)
                                 .id("chat-bottom-anchor")
-                                .onAppear { chat.isUserScrolledUp = false }
+                                .onAppear { store.chat.isUserScrolledUp = false }
                                 .onDisappear {
-                                    if !chat.messages.isEmpty { chat.isUserScrolledUp = true }
+                                    if !store.chat.messages.isEmpty {
+                                        store.chat.isUserScrolledUp = true
+                                    }
                                 }
                         }
                         .padding(.horizontal, UUSAYTheme.screenSideMargin)
-                        .padding(.top, 12)
+                        .padding(.top, 10)
                         .padding(.bottom, 8)
                     }
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .scrollEdgeEffectStyle(.soft, for: .top)
-                .scrollEdgeEffectStyle(.soft, for: .bottom)
+                .contentMargins(.top, 64, for: .scrollContent)
+                .contentMargins(.bottom, bottomMargin, for: .scrollContent)
+                .ignoresSafeArea(.all)
                 .onTapGesture {
                     isInputFocused = false
                 }
                 .onChange(of: chat.messages.count) { _, _ in
-                    if !chat.isUserScrolledUp {
+                    if !store.chat.isUserScrolledUp {
                         withAnimation(.easeOut(duration: 0.22)) {
                             proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                         }
                     }
                 }
                 .onChange(of: chat.messages.last?.content ?? "") { _, _ in
-                    if chat.isStreaming && !chat.isUserScrolledUp {
+                    if store.chat.isStreaming && !store.chat.isUserScrolledUp {
                         proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                     }
                 }
-                .safeAreaBar(edge: .top, spacing: 0) {
-                    floatingTopBar
-                }
-                .safeAreaBar(edge: .bottom, spacing: 0) {
-                    ZStack(alignment: .bottom) {
-                        BottomPermissionAura(mode: store.autonomyMode, rootTakeover: store.rootTakeoverActive)
-                            .ignoresSafeArea(edges: .bottom)
-                        ComposerIslandView(isInputFocused: $isInputFocused)
+                .onChange(of: keyboard.isVisible) { _, visible in
+                    if visible && !store.chat.isUserScrolledUp && !store.chat.messages.isEmpty {
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                        }
                     }
                 }
-                .overlay(alignment: .bottomTrailing) {
+
+                // Bottom Floating Chrome riding effortlessly with the keyboard
+                VStack(spacing: 8) {
+                    Spacer(minLength: 0)
+
+                    // Centered Scroll-to-Bottom Orb ABOVE composer (zero overlap!)
                     if chat.isUserScrolledUp && !chat.messages.isEmpty {
                         Button {
-                            chat.isUserScrolledUp = false
+                            store.chat.isUserScrolledUp = false
                             withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
                                 proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                             }
@@ -92,59 +131,62 @@ public struct ChatScreen: View {
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(.primary)
                                 .frame(width: 38, height: 38)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
                         .frame(minWidth: 44, minHeight: 44)
                         .uusayGlassCircle(interactive: true)
-                        .padding(.trailing, 16)
-                        .padding(.bottom, 10)
-                        .transition(.scale(scale: 0.8).combined(with: .opacity))
+                        .transition(.scale(scale: 0.82).combined(with: .opacity))
                     }
+
+                    ComposerIslandView(isInputFocused: $isInputFocused)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                            if newHeight > 32 && abs(newHeight - composerHeight) > 1 {
+                                composerHeight = newHeight
+                            }
+                        }
+                }
+                .background(alignment: .bottom) {
+                    // Fade out bottom blur/aura when keyboard is open so messages refract directly behind the Liquid Glass keyboard!
+                    ZStack(alignment: .bottom) {
+                        ProgressiveEdgeBlur(edge: .bottom, height: 96)
+                        BottomPermissionAura(mode: store.autonomyMode, rootTakeover: store.rootTakeoverActive)
+                    }
+                    .ignoresSafeArea(edges: .bottom)
+                    .opacity(keyboard.isVisible ? 0 : 1)
+                    .animation(.easeOut(duration: 0.22), value: keyboard.isVisible)
+                    .allowsHitTesting(false)
                 }
             }
 
-            // Dim scrim + Top-Anchored Downward Session Settings Popover (strict spatial causality!)
-            if showSessionPopover {
-                Color.black.opacity(0.08)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            showSessionPopover = false
-                        }
-                    }
-                    .transition(.opacity)
+            // Top Seamless Progressive Optical Blur + Floating Liquid Glass Header
+            ProgressiveEdgeBlur(edge: .top, height: 112)
+                .ignoresSafeArea(edges: .top)
 
-                SessionSettingsPopover(isPresented: $showSessionPopover)
-                    .padding(.top, 58)
-                    .padding(.leading, 16)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .transition(.scale(scale: 0.86, anchor: .topLeading).combined(with: .opacity))
-                    .zIndex(20)
-            }
+            floatingTopBar
         }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showSessionFilesSheet) {
             NavigationStack {
-                List {
-                    if chat.sessionFiles.isEmpty {
+                UUSAYUnifiedPage(title: "本对话文件", leadingMode: .close) {
+                    if store.chat.sessionFiles.isEmpty {
                         ContentUnavailableView("暂无关联文件", systemImage: "doc", description: Text("上传的文件或助手读写过的主机路径会自动汇集在这里。"))
+                            .padding(.top, 60)
                     } else {
-                        ForEach(chat.sessionFiles, id: \.self) { p in
-                            Button {
-                                showSessionFilesSheet = false
-                                store.push(.editor(path: p))
-                            } label: {
-                                Label(p, systemImage: "doc.text")
-                                    .font(.subheadline)
+                        UUSAYCardGroup {
+                            ForEach(Array(store.chat.sessionFiles.enumerated()), id: \.element) { idx, p in
+                                Button {
+                                    showSessionFilesSheet = false
+                                    store.push(.editor(path: p))
+                                } label: {
+                                    UUSAYRowContent(icon: "doc.text", title: (p as NSString).lastPathComponent, subtitle: p, showsChevron: true)
+                                }
+                                .buttonStyle(.plain)
+                                if idx < store.chat.sessionFiles.count - 1 {
+                                    UUSAYCardDivider(leadingInset: 54)
+                                }
                             }
                         }
-                    }
-                }
-                .navigationTitle("本对话文件")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("完成") { showSessionFilesSheet = false }
                     }
                 }
             }
@@ -154,24 +196,32 @@ public struct ChatScreen: View {
             TextField("新标题", text: $renameText)
             Button("取消", role: .cancel) {}
             Button("保存") {
-                if let sid = chat.sessionId, !renameText.trimmingCharacters(in: .whitespaces).isEmpty {
-                    store.prefs.customSessionTitles[sid] = renameText.trimmingCharacters(in: .whitespaces)
-                    chat.sessionTitle = renameText.trimmingCharacters(in: .whitespaces)
+                if let sid = store.chat.sessionId, !renameText.trimmingCharacters(in: .whitespaces).isEmpty {
+                    let clean = renameText.trimmingCharacters(in: .whitespaces)
+                    store.prefs.customSessionTitles[sid] = clean
+                    store.chat.sessionTitle = clean
                 }
+            }
+        }
+        .onAppear {
+            store.stopSpeechHandler = {
+                MessageSpeechPlayer.shared.stop()
             }
         }
     }
 
-    // MARK: - Floating Liquid Glass Top Bar (NO back button! Left = Sidebar orb)
+    // MARK: - Floating Liquid Glass Top Bar (Unified Native Menu!)
 
     private var floatingTopBar: some View {
-        GlassEffectContainer(spacing: 10) {
+        @Bindable var chat = store.chat
+
+        return GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
-                // Left: Sidebar Orb (=) with subtle dot when running/pending
+                // Left: Sidebar Orb (=) with subtle status dot
                 Button {
                     isInputFocused = false
                     HapticsEngine.sidebar(store.prefs)
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
                         store.isSidebarOpen.toggle()
                     }
                 } label: {
@@ -193,16 +243,82 @@ public struct ChatScreen: View {
                 .uusayGlassCircle(interactive: true)
                 .accessibilityLabel("打开侧边栏")
 
-                // Top-left Avatar + Model Title -> expands straight DOWNWARD
-                Button {
-                    isInputFocused = false
-                    HapticsEngine.button(store.prefs, style: .light)
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
-                        showSessionPopover.toggle()
+                // Unified Native iOS 26 Liquid Glass Menu for Model, Permission Tier & Chat Display!
+                Menu {
+                    Section("切换模型") {
+                        let opts = store.availableModelOptions
+                        if opts.isEmpty {
+                            Button {
+                                store.push(.providers)
+                            } label: {
+                                Label("暂未配置，点此添加接口", systemImage: "plus.circle")
+                            }
+                        } else {
+                            ForEach(opts) { opt in
+                                Button {
+                                    Task { await store.selectModel(opt) }
+                                } label: {
+                                    let isSelected = opt.providerId == store.activeProviderId && opt.model == store.activeModelDisplayName
+                                    Label(
+                                        "\(opt.model)（\(opt.providerName)）",
+                                        systemImage: isSelected ? "checkmark" : "cpu"
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Section("权限档位") {
+                        ForEach(AutonomyMode.allCases) { mode in
+                            Button {
+                                Task { await store.setAutonomyMode(mode) }
+                            } label: {
+                                Label(
+                                    mode.title,
+                                    systemImage: store.autonomyMode == mode ? "checkmark" : mode.symbolName
+                                )
+                            }
+                        }
+                    }
+
+                    Section("本对话显示") {
+                        Toggle(isOn: $chat.showToolCalls) {
+                            Label("工具调用", systemImage: "wrench.and.screwdriver")
+                        }
+                        Toggle(isOn: $chat.showThinking) {
+                            Label("思考过程", systemImage: "sparkles")
+                        }
+                        Toggle(isOn: $chat.foldFinishedTurns) {
+                            Label("完成后自动折叠", systemImage: "arrow.down.right.and.arrow.up.left")
+                        }
+                        Toggle(isOn: Binding(
+                            get: { store.prefs.teamCollaborationEnabled },
+                            set: { store.prefs.teamCollaborationEnabled = $0 }
+                        )) {
+                            Label("多代理协作", systemImage: "person.2")
+                        }
+                    }
+
+                    if !chat.sessionGrants.isEmpty {
+                        Section {
+                            Button(role: .destructive) {
+                                Task { await store.chat.clearGrants(store: store) }
+                            } label: {
+                                Label("清空本对话临时授权（\(chat.sessionGrants.count)）", systemImage: "shield.slash")
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        store.push(.providers)
+                    } label: {
+                        Label("模型与接口管理", systemImage: "slider.horizontal.3")
                     }
                 } label: {
                     HStack(spacing: 8) {
-                        UUSAYPrismMark(size: 26, accent: store.prefs.accentTheme.color)
+                        UUSAYPrismMark(size: 24, accent: store.prefs.accentTheme.color)
                         Text(store.activeModelDisplayName)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
@@ -216,14 +332,14 @@ public struct ChatScreen: View {
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("当前对话设置与模型切换")
+                .accessibilityLabel("切换模型与本对话设置")
 
                 Spacer(minLength: 4)
 
-                // Top-right grouped glass capsule: [ New Chat | More Menu ]
+                // Top-right grouped Liquid Glass capsule: [ New Chat | More Menu ]
                 HStack(spacing: 2) {
                     Button {
+                        isInputFocused = false
                         store.startNewChat()
                     } label: {
                         Image(systemName: "square.and.pencil")
@@ -294,7 +410,7 @@ public struct ChatScreen: View {
     // MARK: - Calm Empty Draft State
 
     private var emptyWelcomeView: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 18) {
             Spacer()
             UUSAYPrismMark(size: 56, accent: store.prefs.accentTheme.color)
             Text("今天想做点什么？")
@@ -304,11 +420,11 @@ public struct ChatScreen: View {
                 Label("当前处于离线状态", systemImage: "wifi.slash")
                     .font(.caption)
                     .foregroundStyle(.orange)
-            } else if let pending = Optional(store.pendingOutboxCount), pending > 0 {
+            } else if store.pendingOutboxCount > 0 {
                 Button {
                     store.push(.outbox)
                 } label: {
-                    Label("有 \(pending) 项操作等待确认", systemImage: "exclamationmark.shield")
+                    Label("有 \(store.pendingOutboxCount) 项操作等待确认", systemImage: "exclamationmark.shield")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.orange)
                         .padding(.horizontal, 14)
@@ -319,6 +435,6 @@ public struct ChatScreen: View {
             }
             Spacer()
         }
-        .padding(.bottom, 48)
+        .padding(.bottom, 64)
     }
 }

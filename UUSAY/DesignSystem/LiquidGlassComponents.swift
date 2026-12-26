@@ -101,7 +101,7 @@ public struct GlassOrbButton: View {
         Button(action: action) {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: symbolName)
-                    .font(.system(size: 17, weight: .medium))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(tint == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.white))
                     .frame(width: size, height: size)
                     .contentShape(Circle())
@@ -138,72 +138,106 @@ public struct SidebarLinesIcon: View {
     }
 }
 
-// MARK: - Bespoke UUSAY Prism Mark (Vector Emblem)
+// MARK: - Flagship II Brand Mark: 破界星轨 (Sovereign Eclipse)
 
 public struct UUSAYPrismMark: View {
     var size: CGFloat = 28
-    var accent: Color = Color(red: 0.16, green: 0.44, blue: 0.96)
+    var accent: Color = .primary
+    var bare: Bool = false
+    var monochrome: Bool = false
 
-    public init(size: CGFloat = 28, accent: Color = Color(red: 0.16, green: 0.44, blue: 0.96)) {
+    @Environment(\.colorScheme) private var scheme
+
+    public init(
+        size: CGFloat = 28,
+        accent: Color = .primary,
+        bare: Bool = false,
+        monochrome: Bool = false
+    ) {
         self.size = size
         self.accent = accent
+        self.bare = bare
+        self.monochrome = monochrome
     }
 
     public var body: some View {
-        ZStack {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            accent.opacity(0.95),
-                            Color(red: 0.04, green: 0.08, blue: 0.20),
-                        ],
-                        center: .topLeading,
-                        startRadius: size * 0.05,
-                        endRadius: size * 0.85
+        if bare {
+            SovereignEclipseShape()
+                .fill(monochrome ? Color.primary : (scheme == .dark ? Color.white : Color(red: 0.04, green: 0.05, blue: 0.07)))
+                .frame(width: size, height: size)
+        } else {
+            ZStack {
+                Circle()
+                    .fill(scheme == .dark ? Color(red: 0.09, green: 0.10, blue: 0.12) : Color(red: 0.04, green: 0.05, blue: 0.07))
+                SovereignEclipseShape()
+                    .fill(Color.white)
+                    .padding(size * 0.20)
+            }
+            .frame(width: size, height: size)
+            .overlay(
+                Circle()
+                    .strokeBorder(
+                        scheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.08),
+                        lineWidth: 0.75
                     )
-                )
-            UPrismShape()
-                .stroke(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.96),
-                            Color(red: 0.54, green: 0.88, blue: 1.0),
-                            Color.white.opacity(0.75),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    style: StrokeStyle(lineWidth: max(2.0, size * 0.12), lineCap: .round, lineJoin: .round)
-                )
-                .padding(size * 0.24)
+            )
         }
-        .frame(width: size, height: size)
-        .overlay(
-            Circle()
-                .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75)
-        )
     }
 }
 
-private struct UPrismShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
+/// Pure geometric silhouette matching Flagship II (破界星轨 / Sovereign Eclipse):
+/// a tapered orbital crescent split cleanly on a 45° diagonal by a sharp upward-right blade.
+public struct SovereignEclipseShape: Shape {
+    public init() {}
+
+    public func path(in rect: CGRect) -> Path {
+        var path = Path()
         let w = rect.width
         let h = rect.height
-        p.move(to: CGPoint(x: w * 0.14, y: h * 0.12))
-        p.addLine(to: CGPoint(x: w * 0.14, y: h * 0.52))
-        p.addCurve(
-            to: CGPoint(x: w * 0.86, y: h * 0.52),
-            control1: CGPoint(x: w * 0.14, y: h * 0.98),
-            control2: CGPoint(x: w * 0.86, y: h * 0.98)
-        )
-        p.addLine(to: CGPoint(x: w * 0.86, y: h * 0.12))
-        return p
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * w, y: rect.minY + y * h)
+        }
+
+        // Upper-left crescent wing rising smoothly into inner arrow-left flank
+        path.move(to: pt(0.55, 0.09))
+        path.addCurve(to: pt(0.09, 0.56), control1: pt(0.24, 0.09), control2: pt(0.07, 0.30))
+        path.addCurve(to: pt(0.22, 0.80), control1: pt(0.10, 0.66), control2: pt(0.14, 0.74))
+        // Clean cut up-right along 45° channel toward left blade wing
+        path.addLine(to: pt(0.58, 0.44))
+        path.addLine(to: pt(0.49, 0.42))
+        path.addLine(to: pt(0.29, 0.62))
+        path.addCurve(to: pt(0.20, 0.50), control1: pt(0.23, 0.59), control2: pt(0.20, 0.55))
+        path.addCurve(to: pt(0.55, 0.14), control1: pt(0.20, 0.28), control2: pt(0.35, 0.15))
+        path.closeSubpath()
+
+        // Lower-right crescent wing sweeping up into inner arrow-right flank
+        path.move(to: pt(0.30, 0.86))
+        path.addCurve(to: pt(0.88, 0.51), control1: pt(0.56, 0.96), control2: pt(0.88, 0.80))
+        path.addCurve(to: pt(0.85, 0.44), control1: pt(0.88, 0.48), control2: pt(0.87, 0.46))
+        path.addCurve(to: pt(0.75, 0.63), control1: pt(0.84, 0.52), control2: pt(0.80, 0.59))
+        path.addCurve(to: pt(0.43, 0.79), control1: pt(0.67, 0.72), control2: pt(0.55, 0.79))
+        path.addLine(to: pt(0.63, 0.59))
+        path.addLine(to: pt(0.56, 0.55))
+        path.closeSubpath()
+
+        // Sharp directional blade pointing top-right (left facet)
+        path.move(to: pt(0.36, 0.42))
+        path.addLine(to: pt(0.92, 0.08))
+        path.addLine(to: pt(0.57, 0.40))
+        path.addLine(to: pt(0.44, 0.41))
+        path.closeSubpath()
+
+        // Sharp directional blade pointing top-right (right facet)
+        path.move(to: pt(0.92, 0.08))
+        path.addLine(to: pt(0.66, 0.68))
+        path.addLine(to: pt(0.62, 0.48))
+        path.closeSubpath()
+
+        return path
     }
 }
 
-// MARK: - Living Aurora Wash (Top refraction during thinking + subtle bottom permission aura)
+// MARK: - Living Aurora Wash (Subtle top refraction during thinking + bottom aura)
 
 public struct AuroraThinkingWash: View {
     let active: Bool
@@ -238,8 +272,8 @@ public struct AuroraThinkingWash: View {
                                 SIMD2<Float>(0.0, 1.0), SIMD2<Float>(0.5, 1.0), SIMD2<Float>(1.0, 1.0),
                             ],
                             colors: [
-                                colors[0].opacity(1.2), colors[1].opacity(1.1), colors[2].opacity(1.2),
-                                colors[1].opacity(0.65), colors[2].opacity(0.55), colors[0].opacity(0.60),
+                                colors[0].opacity(1.15), colors[1].opacity(1.05), colors[2].opacity(1.15),
+                                colors[1].opacity(0.60), colors[2].opacity(0.50), colors[0].opacity(0.55),
                                 .clear, .clear, .clear,
                             ]
                         )
@@ -248,7 +282,7 @@ public struct AuroraThinkingWash: View {
                         LinearGradient(
                             stops: [
                                 .init(color: .black, location: 0.0),
-                                .init(color: .black.opacity(0.65), location: 0.55),
+                                .init(color: .black.opacity(0.62), location: 0.52),
                                 .init(color: .clear, location: 1.0),
                             ],
                             startPoint: .top,
@@ -258,7 +292,7 @@ public struct AuroraThinkingWash: View {
                     .transition(.opacity)
                 } else {
                     LinearGradient(
-                        colors: [colors[0].opacity(active ? 0.85 : 0.0), .clear],
+                        colors: [colors[0].opacity(active ? 0.78 : 0.0), .clear],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -266,7 +300,7 @@ public struct AuroraThinkingWash: View {
                 }
             }
         }
-        .frame(height: 280)
+        .frame(height: 240)
         .frame(maxWidth: .infinity)
         .allowsHitTesting(false)
         .animation(.easeInOut(duration: 0.55), value: active)
@@ -291,13 +325,13 @@ public struct BottomPermissionAura: View {
             LinearGradient(
                 stops: [
                     .init(color: .clear, location: 0.0),
-                    .init(color: colors[1].opacity(scheme == .dark ? 0.45 : 0.35), location: 0.55),
-                    .init(color: colors[0].opacity(scheme == .dark ? 0.72 : 0.55), location: 1.0),
+                    .init(color: colors[1].opacity(scheme == .dark ? 0.34 : 0.24), location: 0.58),
+                    .init(color: colors[0].opacity(scheme == .dark ? 0.54 : 0.36), location: 1.0),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 145)
+            .frame(height: 120)
             .frame(maxWidth: .infinity)
             .allowsHitTesting(false)
             .animation(.easeInOut(duration: 0.4), value: mode)
@@ -364,7 +398,7 @@ public struct ToastBannerView: View {
         HStack(spacing: 8) {
             Image(systemName: toast.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(toast.isError ? Color.orange : Color.accentColor)
+                .foregroundStyle(toast.isError ? Color.orange : Color.primary)
             Text(toast.text)
                 .font(.subheadline.weight(.medium))
                 .lineLimit(2)

@@ -6,6 +6,7 @@ public struct FileExplorerView: View {
     @Environment(\.colorScheme) private var scheme
 
     let initialPath: String
+    public var isWorkspaceRoot: Bool
 
     @State private var currentPath: String
     @State private var parentPath: String = "/"
@@ -22,8 +23,9 @@ public struct FileExplorerView: View {
     @State private var newItemName = ""
     @State private var showBackupsSheet = false
 
-    public init(initialPath: String = "/root") {
+    public init(initialPath: String = "/root", isWorkspaceRoot: Bool = false) {
         self.initialPath = initialPath
+        self.isWorkspaceRoot = isWorkspaceRoot
         self._currentPath = State(initialValue: initialPath)
         self._pathInput = State(initialValue: initialPath)
     }
@@ -39,103 +41,151 @@ public struct FileExplorerView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            // Editable / Pasteable Path Bar + Back/Forward + Up
-            HStack(spacing: 6) {
+        UUSAYUnifiedPage(
+            title: "系统文件",
+            leadingMode: isWorkspaceRoot ? .sidebar : .back,
+            onRefresh: { await load(currentPath) }
+        ) {
+            HStack(spacing: 2) {
                 Button {
-                    goBack()
+                    store.prefs.toggleBookmark(currentPath)
+                    store.showToast(store.prefs.fileBookmarks.contains(currentPath) ? "已收藏目录" : "已取消收藏")
                 } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 32, height: 32)
+                    Image(systemName: store.prefs.fileBookmarks.contains(currentPath) ? "star.fill" : "star")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 38, height: 38)
                 }
-                .disabled(backStack.isEmpty)
+                .buttonStyle(.plain)
 
-                Button {
-                    goForward()
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 32, height: 32)
-                }
-                .disabled(forwardStack.isEmpty)
-
-                Button {
-                    if currentPath != parentPath {
-                        navigate(to: parentPath)
+                Menu {
+                    Button { showUploadImporter = true } label: {
+                        Label("上传文件", systemImage: "arrow.up.doc")
+                    }
+                    Button {
+                        newItemIsFolder = true
+                        newItemName = ""
+                        showNewItemAlert = true
+                    } label: {
+                        Label("新建文件夹", systemImage: "folder.badge.plus")
+                    }
+                    Button {
+                        newItemIsFolder = false
+                        newItemName = ""
+                        showNewItemAlert = true
+                    } label: {
+                        Label("新建文本文件", systemImage: "doc.badge.plus")
+                    }
+                    Divider()
+                    Button { showBackupsSheet = true } label: {
+                        Label("历史备份与还原", systemImage: "clock.arrow.circlepath")
                     }
                 } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 13, weight: .semibold))
-                        .frame(width: 32, height: 32)
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 38, height: 38)
                 }
-                .disabled(currentPath == "/")
-
-                TextField("输入或粘贴路径跳转", text: $pathInput)
-                    .font(.system(size: 13, design: .monospaced))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .onSubmit {
-                        let target = pathInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !target.isEmpty { navigate(to: target) }
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 34)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color.primary.opacity(0.06))
-                    )
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 3)
+            .uusayGlassCapsule(interactive: true)
+        } content: {
+            // Path Navigation Card (Back / Forward / Up / Editable Path Bar)
+            VStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    navIconButton("chevron.left", disabled: backStack.isEmpty) { goBack() }
+                    navIconButton("chevron.right", disabled: forwardStack.isEmpty) { goForward() }
+                    navIconButton("arrow.up", disabled: currentPath == "/") {
+                        if currentPath != parentPath { navigate(to: parentPath) }
+                    }
 
-            // Bookmarks Strip
-            ScrollView(.horizontal, showsIndicators: false) {
+                    TextField("输入或粘贴路径跳转", text: $pathInput)
+                        .font(.system(size: 13, design: .monospaced))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .onSubmit {
+                            let target = pathInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !target.isEmpty { navigate(to: target) }
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 36)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(UUSAYTheme.subtleFill(scheme))
+                        )
+                }
+
+                // Bookmarks Strip
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(store.prefs.fileBookmarks, id: \.self) { bm in
+                            Button {
+                                navigate(to: bm)
+                            } label: {
+                                Text(bm)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(bm == currentPath ? .primary : .secondary)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        Capsule().fill(bm == currentPath ? UUSAYTheme.cardBackground(scheme) : UUSAYTheme.subtleFill(scheme))
+                                    )
+                                    .overlay(
+                                        Capsule().strokeBorder(bm == currentPath ? Color.primary.opacity(0.4) : Color.clear, lineWidth: 0.75)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                // Inline filter
                 HStack(spacing: 8) {
-                    ForEach(store.prefs.fileBookmarks, id: \.self) { bm in
-                        Button {
-                            navigate(to: bm)
-                        } label: {
-                            Text(bm)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(bm == currentPath ? store.prefs.accentTheme.color : .secondary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(
-                                    Capsule().fill(bm == currentPath ? store.prefs.accentTheme.color.opacity(0.14) : Color.primary.opacity(0.05))
-                                )
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("筛选当前目录", text: $filterText)
+                        .font(.subheadline)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if !filterText.isEmpty {
+                        Button { filterText = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 8)
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(UUSAYTheme.subtleFill(scheme))
+                )
             }
 
-            Divider().opacity(0.5)
-
-            // Entries List
-            List {
-                if isLoading && entries.isEmpty {
-                    HStack {
-                        Spacer()
-                        ProgressView()
-                        Spacer()
-                    }
-                    .listRowSeparator(.hidden)
-                } else if let errorMessage {
-                    ContentUnavailableView {
-                        Label("读取失败", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(errorMessage)
-                    } actions: {
-                        Button("重试") { Task { await load(currentPath) } }
-                    }
-                } else if filteredEntries.isEmpty {
-                    ContentUnavailableView("目录为空", systemImage: "folder", description: Text(filterText.isEmpty ? "这里还没有文件或目录。" : "没有匹配「\(filterText)」的项目。"))
-                } else {
-                    ForEach(filteredEntries) { ent in
+            // Directory Listing Card
+            if isLoading && entries.isEmpty {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 48)
+            } else if let errorMessage {
+                ContentUnavailableView {
+                    Label("读取失败", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(errorMessage)
+                } actions: {
+                    Button("重试") { Task { await load(currentPath) } }
+                }
+                .padding(.top, 24)
+            } else if filteredEntries.isEmpty {
+                ContentUnavailableView("目录为空", systemImage: "folder", description: Text(filterText.isEmpty ? "这里还没有文件或目录。" : "没有匹配「\(filterText)」的项目。"))
+                    .padding(.top, 24)
+            } else {
+                UUSAYCardGroup {
+                    ForEach(Array(filteredEntries.enumerated()), id: \.element.id) { idx, ent in
                         Button {
                             if ent.isDir {
                                 navigate(to: ent.path)
@@ -145,8 +195,8 @@ public struct FileExplorerView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: iconFor(ent))
-                                    .font(.system(size: 18))
-                                    .foregroundStyle(colorFor(ent))
+                                    .font(.system(size: 17, weight: .medium))
+                                    .foregroundStyle(.primary)
                                     .frame(width: 24)
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 4) {
@@ -171,10 +221,28 @@ public struct FileExplorerView: View {
                                         .foregroundStyle(.tertiary)
                                 }
                             }
-                            .frame(minHeight: 40)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .frame(minHeight: 50)
+                            .contentShape(Rectangle())
                         }
-                        .swipeActions(edge: .trailing) {
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            if !ent.isDir {
+                                Button {
+                                    store.push(.editor(path: ent.path))
+                                } label: {
+                                    Label("打开编辑", systemImage: "pencil")
+                                }
+                            }
+                            Button {
+                                UIPasteboard.general.string = ent.path
+                                store.showToast("已复制路径")
+                            } label: {
+                                Label("复制路径", systemImage: "doc.on.doc")
+                            }
                             if !ent.writeBlocked {
+                                Divider()
                                 Button(role: .destructive) {
                                     Task { await deleteEntry(ent) }
                                 } label: {
@@ -182,53 +250,11 @@ public struct FileExplorerView: View {
                                 }
                             }
                         }
+
+                        if idx < filteredEntries.count - 1 {
+                            UUSAYCardDivider(leadingInset: 52)
+                        }
                     }
-                }
-            }
-            .listStyle(.plain)
-            .searchable(text: $filterText, prompt: "筛选当前目录")
-            .refreshable {
-                await load(currentPath)
-            }
-        }
-        .navigationTitle("系统文件")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    store.prefs.toggleBookmark(currentPath)
-                    store.showToast(store.prefs.fileBookmarks.contains(currentPath) ? "已收藏目录" : "已取消收藏")
-                } label: {
-                    Image(systemName: store.prefs.fileBookmarks.contains(currentPath) ? "star.fill" : "star")
-                }
-                Menu {
-                    Button {
-                        showUploadImporter = true
-                    } label: {
-                        Label("上传文件", systemImage: "arrow.up.doc")
-                    }
-                    Button {
-                        newItemIsFolder = true
-                        newItemName = ""
-                        showNewItemAlert = true
-                    } label: {
-                        Label("新建文件夹", systemImage: "folder.badge.plus")
-                    }
-                    Button {
-                        newItemIsFolder = false
-                        newItemName = ""
-                        showNewItemAlert = true
-                    } label: {
-                        Label("新建文本文件", systemImage: "doc.badge.plus")
-                    }
-                    Divider()
-                    Button {
-                        showBackupsSheet = true
-                    } label: {
-                        Label("历史备份与还原", systemImage: "clock.arrow.circlepath")
-                    }
-                } label: {
-                    Image(systemName: "plus")
                 }
             }
         }
@@ -254,6 +280,21 @@ public struct FileExplorerView: View {
         .task {
             await load(initialPath)
         }
+    }
+
+    private func navIconButton(_ symbol: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(disabled ? .tertiary : .primary)
+                .frame(width: 34, height: 36)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(UUSAYTheme.subtleFill(scheme))
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
     }
 
     private func navigate(to target: String, recordHistory: Bool = true) {
@@ -289,7 +330,6 @@ public struct FileExplorerView: View {
             pathInput = resp.path
             entries = resp.entries
         } catch APIError.http(let status, _) where status == 400 || status == 404 {
-            // If user typed a direct file path in the bar, open it straight in the Code Editor!
             if (try? await api.readFile(path: path)) != nil {
                 store.push(.editor(path: path))
             } else {
@@ -348,16 +388,10 @@ public struct FileExplorerView: View {
     }
 
     private func iconFor(_ ent: FsEntry) -> String {
-        if ent.isDir { return "folder.fill" }
+        if ent.isDir { return "folder" }
         if ent.isImage { return "photo" }
         if ent.isSymlink { return "link" }
         return "doc.text"
-    }
-
-    private func colorFor(_ ent: FsEntry) -> Color {
-        if ent.isDir { return store.prefs.accentTheme.color }
-        if ent.isImage { return .purple }
-        return .secondary
     }
 }
 
@@ -371,37 +405,43 @@ private struct BackupsSheetView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            UUSAYUnifiedPage(title: "历史备份", leadingMode: .close) {
                 if loading {
-                    ProgressView().frame(maxWidth: .infinity)
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 60)
                 } else if backups.isEmpty {
                     ContentUnavailableView("暂无备份", systemImage: "clock")
+                        .padding(.top, 60)
                 } else {
-                    ForEach(backups) { b in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(b.origPath)
-                                    .font(.subheadline.monospaced())
-                                    .lineLimit(1)
-                                Text("\(ByteFormatter.format(b.size)) · \(ByteFormatter.relativeTime(b.ts))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                    UUSAYCardGroup {
+                        ForEach(Array(backups.enumerated()), id: \.element.id) { idx, b in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(b.origPath)
+                                        .font(.subheadline.monospaced())
+                                        .lineLimit(1)
+                                    Text("\(ByteFormatter.format(b.size)) · \(ByteFormatter.relativeTime(b.ts))")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("还原") {
+                                    Task { await restore(b) }
+                                }
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(Color.primary.opacity(0.08)))
+                                .buttonStyle(.plain)
                             }
-                            Spacer()
-                            Button("还原") {
-                                Task { await restore(b) }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            if idx < backups.count - 1 {
+                                UUSAYCardDivider()
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
                         }
                     }
-                }
-            }
-            .navigationTitle("历史备份")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") { dismiss() }
                 }
             }
             .task {

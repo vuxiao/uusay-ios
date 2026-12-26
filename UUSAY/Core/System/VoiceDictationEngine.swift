@@ -2,21 +2,56 @@ import AVFoundation
 import Foundation
 import Speech
 
-/// Nonisolated bridge keeping AVAudioEngine tap closure off @MainActor for Swift 6 strict safety.
-private final class AudioTapBridge: @unchecked Sendable {
-    let request: SFSpeechAudioBufferRecognitionRequest
-    let onLevel: @Sendable (Float) -> Void
+/// Nonisolated bridge keeping all AVFoundation / Speech framework closures completely off @MainActor
+/// so Swift 6 strict concurrency never traps with EXC_BREAKPOINT on background audio/auth queues.
+private final class VoiceSessionBridge: @unchecked Sendable {
+    private var audioEngine: AVAudioEngine?
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recognitionTask: SFSpeechRecognitionTask?
+    private let lock = NSLock()
 
-    init(request: SFSpeechAudioBufferRecognitionRequest, onLevel: @escaping @Sendable (Float) -> Void) {
-        self.request = request
-        self.onLevel = onLevel
+    static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { status in
+                continuation.resume(returning: status)
+            }
+        }
     }
 
-    func install(on inputNode: AVAudioInputNode, format: AVAudioFormat) {
+    static func requestMicAuthorization() async -> Bool {
+        await withCheckedContinuation { continuation in
+            AVAudioApplication.requestRecordPermission { granted in
+                continuation.resume(returning: granted)
+            }
+        }
+    }
+
+    func startAudioAndRecognition(
+        recognizer: SFSpeechRecognizer,
+        onLevel: @escaping @Sendable (Float) -> Void,
+        onText: @escaping @Sendable (String?, Bool, String?) -> Void
+    ) throws {
+        stop(endAudio: false)
+
+        let audioSession = AVAudioSession.sharedInstance()
+        try audioSession.setCategory(.record, mode: .measurement, options: [.duckOthers])
+        try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+
+        let engine = AVAudioEngine()
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        if recognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = false
+        }
+
+        let inputNode = engine.inputNode
+        let rawFormat = inputNode.outputFormat(forBus: 0)
+        // Guard against invalid/zero audio format routes (e.g. simulator or route transition) to avoid NSException!
+        let safeFormat: AVAudioFormat? = (rawFormat.sampleRate > 0 && rawFormat.channelCount > 0) ? rawFormat : nil
+
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self else { return }
-            self.request.append(buffer)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: safeFormat) { buffer, _ in
+            request.append(buffer)
             guard let channelData = buffer.floatChannelData?[0] else { return }
             let frameLength = Int(buffer.frameLength)
             guard frameLength > 0 else { return }
@@ -29,8 +64,48 @@ private final class AudioTapBridge: @unchecked Sendable {
             }
             let rms = sqrt(sum / Float(frameLength))
             let normalized = min(1.0, max(0.08, rms * 14.0))
-            self.onLevel(normalized)
+            onLevel(normalized)
         }
+
+        engine.prepare()
+        try engine.start()
+
+        let task = recognizer.recognitionTask(with: request) { result, error in
+            let text = result?.bestTranscription.formattedString
+            let isFinal = result?.isFinal ?? false
+            let errText = error?.localizedDescription
+            onText(text, isFinal, errText)
+        }
+
+        lock.lock()
+        self.audioEngine = engine
+        self.recognitionRequest = request
+        self.recognitionTask = task
+        lock.unlock()
+    }
+
+    func stop(endAudio: Bool) {
+        lock.lock()
+        let engine = audioEngine
+        let request = recognitionRequest
+        let task = recognitionTask
+        audioEngine = nil
+        recognitionRequest = nil
+        recognitionTask = nil
+        lock.unlock()
+
+        if let engine {
+            engine.inputNode.removeTap(onBus: 0)
+            if engine.isRunning {
+                engine.stop()
+            }
+        }
+        if endAudio {
+            request?.endAudio()
+        } else {
+            task?.cancel()
+        }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
 
@@ -38,29 +113,38 @@ private final class AudioTapBridge: @unchecked Sendable {
 @Observable
 public final class VoiceDictationEngine {
     public var isRecording = false
+    public var isHoldMode = false
+    public var isCancelingHold = false
     public var transcript = ""
     public var errorMessage: String?
     public var audioLevels: [Float] = Array(repeating: 0.14, count: 16)
 
-    private var audioEngine: AVAudioEngine?
-    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var recognitionTask: SFSpeechRecognitionTask?
-    private var tapBridge: AudioTapBridge?
+    private let bridge = VoiceSessionBridge()
+    private var startGeneration: UInt64 = 0
 
     public init() {}
 
-    public func start(localeIdentifier: String = "zh-CN") async -> Bool {
-        guard !isRecording else { return true }
+    public func start(localeIdentifier: String = "zh-CN", holdMode: Bool = false) async -> Bool {
+        if isRecording {
+            isHoldMode = holdMode
+            return true
+        }
+        startGeneration &+= 1
+        let gen = startGeneration
         errorMessage = nil
         transcript = ""
+        isCancelingHold = false
+        isHoldMode = holdMode
 
-        let speechStatus = await Self.requestSpeechPermission()
+        let speechStatus = await VoiceSessionBridge.requestSpeechAuthorization()
+        guard gen == startGeneration else { return false }
         guard speechStatus == .authorized else {
             errorMessage = "请在系统设置中允许语音识别权限"
             return false
         }
 
-        let micAllowed = await Self.requestMicPermission()
+        let micAllowed = await VoiceSessionBridge.requestMicAuthorization()
+        guard gen == startGeneration else { return false }
         guard micAllowed else {
             errorMessage = "请在系统设置中允许麦克风权限"
             return false
@@ -75,104 +159,59 @@ public final class VoiceDictationEngine {
         }
 
         do {
-            let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.record, mode: .measurement, options: [.duckOthers])
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
-
-            let engine = AVAudioEngine()
-            let request = SFSpeechAudioBufferRecognitionRequest()
-            request.shouldReportPartialResults = true
-            if recognizer.supportsOnDeviceRecognition {
-                request.requiresOnDeviceRecognition = false
-            }
-
-            let bridge = AudioTapBridge(request: request) { [weak self] level in
-                Task { @MainActor [weak self] in
-                    guard let self, self.isRecording else { return }
-                    self.audioLevels.removeFirst()
-                    self.audioLevels.append(level)
-                }
-            }
-
-            let inputNode = engine.inputNode
-            let format = inputNode.outputFormat(forBus: 0)
-            bridge.install(on: inputNode, format: format)
-
-            engine.prepare()
-            try engine.start()
-
-            self.audioEngine = engine
-            self.recognitionRequest = request
-            self.tapBridge = bridge
-            self.isRecording = true
-
-            recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
-                let text = result?.bestTranscription.formattedString
-                let isFinal = result?.isFinal ?? false
-                let errText = error?.localizedDescription
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if let text, !text.isEmpty {
-                        self.transcript = text
-                    }
-                    if isFinal || errText != nil {
-                        if let errText, self.transcript.isEmpty, self.isRecording {
-                            self.errorMessage = errText
+            try bridge.startAudioAndRecognition(
+                recognizer: recognizer,
+                onLevel: { [weak self] level in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.isRecording else { return }
+                        if !self.audioLevels.isEmpty {
+                            self.audioLevels.removeFirst()
                         }
-                        self.cleanup()
+                        self.audioLevels.append(level)
+                    }
+                },
+                onText: { [weak self] text, isFinal, errText in
+                    Task { @MainActor [weak self] in
+                        guard let self, gen == self.startGeneration else { return }
+                        if let text, !text.isEmpty {
+                            self.transcript = text
+                        }
+                        if isFinal || errText != nil {
+                            if let errText, self.transcript.isEmpty, self.isRecording {
+                                self.errorMessage = errText
+                            }
+                            self.resetState(endAudio: false)
+                        }
                     }
                 }
-            }
+            )
+            self.isRecording = true
             return true
         } catch {
             errorMessage = "无法启动麦克风：\(error.localizedDescription)"
-            cleanup()
+            resetState(endAudio: false)
             return false
         }
     }
 
     public func stop() -> String {
+        startGeneration &+= 1
         let final = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        recognitionRequest?.endAudio()
-        cleanup()
+        resetState(endAudio: true)
         return final
     }
 
     public func cancel() {
+        startGeneration &+= 1
         transcript = ""
-        recognitionTask?.cancel()
-        cleanup()
+        resetState(endAudio: false)
     }
 
-    private func cleanup() {
+    private func resetState(endAudio: Bool) {
         isRecording = false
-        if let engine = audioEngine {
-            engine.inputNode.removeTap(onBus: 0)
-            if engine.isRunning {
-                engine.stop()
-            }
-        }
-        recognitionRequest = nil
-        recognitionTask = nil
-        tapBridge = nil
-        audioEngine = nil
+        isHoldMode = false
+        isCancelingHold = false
         audioLevels = Array(repeating: 0.14, count: 16)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
-
-    private static func requestSpeechPermission() async -> SFSpeechRecognizerAuthorizationStatus {
-        await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { status in
-                continuation.resume(returning: status)
-            }
-        }
-    }
-
-    private static func requestMicPermission() async -> Bool {
-        await withCheckedContinuation { continuation in
-            AVAudioApplication.requestRecordPermission { granted in
-                continuation.resume(returning: granted)
-            }
-        }
+        bridge.stop(endAudio: endAudio)
     }
 }

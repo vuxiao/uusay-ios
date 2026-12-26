@@ -1,63 +1,76 @@
 import SwiftUI
 
-// MARK: - Appearance (3 visual theme cards + accent + wrap toggle + live chat preview text size slider)
+// MARK: - Appearance
 
 public struct AppearanceSettingsView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
 
     public init() {}
 
     public var body: some View {
         @Bindable var prefs = store.prefs
 
-        List {
-            Section {
-                HStack(spacing: 10) {
-                    ForEach(AppearanceMode.allCases) { mode in
-                        Button {
-                            HapticsEngine.button(prefs, style: .soft)
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                prefs.appearanceMode = mode
-                            }
-                        } label: {
-                            VStack(spacing: 10) {
-                                Image(systemName: mode.symbolName)
-                                    .font(.system(size: 20, weight: .medium))
-                                Text(mode.title)
-                                    .font(.caption.weight(.medium))
-                            }
-                            .foregroundStyle(prefs.appearanceMode == mode ? prefs.accentTheme.color : .primary)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 82)
-                            .background(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .fill(prefs.appearanceMode == mode ? prefs.accentTheme.color.opacity(0.10) : Color.primary.opacity(0.05))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .strokeBorder(prefs.appearanceMode == mode ? prefs.accentTheme.color : Color.clear, lineWidth: 1.8)
-                            )
+        UUSAYUnifiedPage(title: "外观", leadingMode: .back) {
+            HStack(spacing: 10) {
+                ForEach(AppearanceMode.allCases) { mode in
+                    let selected = prefs.appearanceMode == mode
+                    Button {
+                        HapticsEngine.button(prefs, style: .soft)
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            prefs.appearanceMode = mode
                         }
-                        .buttonStyle(.plain)
+                    } label: {
+                        VStack(spacing: 10) {
+                            Image(systemName: mode.symbolName)
+                                .font(.system(size: 20, weight: .medium))
+                            Text(mode.title)
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(selected ? .primary : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 86)
+                        .background(
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .fill(selected ? UUSAYTheme.cardBackground(scheme) : UUSAYTheme.subtleFill(scheme))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .strokeBorder(selected ? Color.primary : UUSAYTheme.cardStroke(scheme), lineWidth: selected ? 1.6 : 0.75)
+                        )
                     }
+                    .buttonStyle(.plain)
                 }
-                .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
-                .listRowBackground(Color.clear)
             }
 
-            Section {
-                Picker("强调色", selection: $prefs.accentTheme) {
-                    ForEach(AccentTheme.allCases) { theme in
-                        Label(theme.title, systemImage: "circle.fill")
-                            .tint(theme.color)
-                            .tag(theme)
+            UUSAYCardGroup {
+                HStack {
+                    Text("强调色")
+                        .font(.body)
+                    Spacer()
+                    Picker("强调色", selection: $prefs.accentTheme) {
+                        ForEach(AccentTheme.allCases) { theme in
+                            Text(theme.title).tag(theme)
+                        }
                     }
+                    .labelsHidden()
+                    .tint(.secondary)
                 }
-                Toggle("默认换行显示代码块中的长行", isOn: $prefs.codeWrapLines)
-                    .tint(prefs.accentTheme.color)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 50)
+
+                UUSAYCardDivider()
+
+                Toggle(isOn: $prefs.codeWrapLines) {
+                    Text("默认换行显示代码块中的长行")
+                        .font(.body)
+                }
+                .tint(prefs.accentTheme.color)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             }
 
-            Section("文本大小") {
+            UUSAYCardGroup("文本大小") {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(spacing: 12) {
                         Text("小").font(.caption).foregroundStyle(.secondary)
@@ -66,7 +79,6 @@ public struct AppearanceSettingsView: View {
                         Text("大").font(.title3).foregroundStyle(.secondary)
                     }
 
-                    // Live chat preview bubble matching reference
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Spacer()
@@ -76,7 +88,7 @@ public struct AppearanceSettingsView: View {
                                 .padding(.vertical, 9)
                                 .background(
                                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        .fill(Color.primary.opacity(0.08))
+                                        .fill(UUSAYTheme.subtleFill(scheme))
                                 )
                         }
                         Text("核心 5 个服务均运行正常，合计占用 26 MiB，远低于上限。")
@@ -86,63 +98,58 @@ public struct AppearanceSettingsView: View {
                     .padding(14)
                     .background(
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(Color.primary.opacity(0.03))
+                            .fill(UUSAYTheme.subtleFill(scheme).opacity(0.65))
                     )
                 }
-                .padding(.vertical, 6)
+                .padding(16)
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle("外观")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-// MARK: - Chat Behavior (Standard vs Bubbles visual cards + keyboard + fold toggles)
+// MARK: - Chat Behavior
 
 public struct ChatBehaviorSettingsView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
 
     public init() {}
 
     public var body: some View {
         @Bindable var prefs = store.prefs
 
-        List {
-            Section {
-                HStack(spacing: 12) {
+        UUSAYUnifiedPage(title: "对话", leadingMode: .back) {
+            VStack(alignment: .leading, spacing: 8) {
+                UUSAYSectionLabel("对话风格")
+                HStack(spacing: 10) {
                     ForEach(ChatDisplayStyle.allCases) { style in
                         let selected = prefs.chatStyle == style
                         Button {
                             HapticsEngine.button(prefs, style: .soft)
                             prefs.chatStyle = style
                         } label: {
-                            VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 12) {
                                 VStack(alignment: .leading, spacing: 6) {
                                     RoundedRectangle(cornerRadius: 8)
-                                        .fill(style == .bubbles ? Color.primary.opacity(0.10) : Color.clear)
+                                        .fill(style == .bubbles ? UUSAYTheme.subtleFill(scheme) : Color.clear)
                                         .frame(width: 96, height: 18)
-                                        .overlay(
-                                            Capsule().fill(Color.primary.opacity(0.45)).frame(width: 78, height: 4)
-                                        )
+                                        .overlay(Capsule().fill(Color.primary.opacity(0.45)).frame(width: 78, height: 4))
                                     HStack {
                                         Spacer()
                                         RoundedRectangle(cornerRadius: 8)
-                                            .fill(prefs.accentTheme.color.opacity(0.22))
+                                            .fill(UUSAYTheme.subtleFill(scheme))
                                             .frame(width: 68, height: 18)
                                     }
                                     RoundedRectangle(cornerRadius: 8)
-                                        .fill(style == .bubbles ? Color.primary.opacity(0.10) : Color.clear)
+                                        .fill(style == .bubbles ? UUSAYTheme.subtleFill(scheme) : Color.clear)
                                         .frame(width: 82, height: 18)
-                                        .overlay(
-                                            Capsule().fill(Color.primary.opacity(0.45)).frame(width: 64, height: 4)
-                                        )
+                                        .overlay(Capsule().fill(Color.primary.opacity(0.45)).frame(width: 64, height: 4))
                                 }
                                 .padding(10)
                                 .frame(maxWidth: .infinity)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color.primary.opacity(0.03))
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(UUSAYTheme.subtleFill(scheme).opacity(0.65))
                                 )
 
                                 HStack {
@@ -151,63 +158,70 @@ public struct ChatBehaviorSettingsView: View {
                                         .foregroundStyle(.primary)
                                     Spacer()
                                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(selected ? prefs.accentTheme.color : Color.secondary)
+                                        .foregroundStyle(selected ? Color.primary : Color.secondary)
                                 }
                             }
                             .padding(12)
                             .background(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .fill(Color.primary.opacity(0.03))
+                                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                    .fill(UUSAYTheme.cardBackground(scheme))
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .strokeBorder(selected ? prefs.accentTheme.color : Color.primary.opacity(0.12), lineWidth: selected ? 2 : 0.75)
+                                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                    .strokeBorder(selected ? Color.primary : UUSAYTheme.cardStroke(scheme), lineWidth: selected ? 1.6 : 0.75)
                             )
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
-                .listRowBackground(Color.clear)
-            } header: {
-                Text("对话风格")
-            } footer: {
-                Text("选择消息在所有对话中的呈现方式。")
             }
 
-            Section("键盘") {
+            UUSAYCardGroup("键盘") {
                 Toggle(isOn: $prefs.dismissKeyboardOnSend) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("发送后收起键盘")
+                        Text("发送后收起键盘").font(.body)
                         Text("关闭时方便连续发指令不断节奏")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
+                .tint(prefs.accentTheme.color)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
 
-            Section("回复") {
+            UUSAYCardGroup("回复") {
                 Toggle(isOn: $prefs.streamReplies) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("流式逐字显示")
+                        Text("流式逐字显示").font(.body)
                         Text("边生成边显示，关闭则整段完成后一次性呈现")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
+                .tint(prefs.accentTheme.color)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
 
-            Section("新对话默认显示") {
-                Toggle("工具调用", isOn: $prefs.defaultShowToolCalls)
-                Toggle("思考过程", isOn: $prefs.defaultShowThinking)
-                Toggle("回复完成后自动折叠过程", isOn: $prefs.defaultFoldFinishedTurns)
-                Toggle("记忆更新提示", isOn: $prefs.defaultShowMemoryUpdates)
+            UUSAYCardGroup("新对话默认显示") {
+                unifiedToggle("工具调用", isOn: $prefs.defaultShowToolCalls)
+                UUSAYCardDivider()
+                unifiedToggle("思考过程", isOn: $prefs.defaultShowThinking)
+                UUSAYCardDivider()
+                unifiedToggle("回复完成后自动折叠过程", isOn: $prefs.defaultFoldFinishedTurns)
+                UUSAYCardDivider()
+                unifiedToggle("记忆更新提示", isOn: $prefs.defaultShowMemoryUpdates)
             }
         }
-        .tint(prefs.accentTheme.color)
-        .listStyle(.insetGrouped)
-        .navigationTitle("对话")
-        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func unifiedToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(title, isOn: isOn)
+            .font(.body)
+            .tint(store.prefs.accentTheme.color)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
     }
 }
 
@@ -221,26 +235,37 @@ public struct HapticsSettingsView: View {
     public var body: some View {
         @Bindable var prefs = store.prefs
 
-        List {
-            Section {
+        UUSAYUnifiedPage(title: "触觉反馈", leadingMode: .back) {
+            UUSAYCardGroup {
                 Toggle(isOn: $prefs.hapticsEnabled) {
                     Label("触觉反馈", systemImage: "iphone.radiowaves.left.and.right")
+                        .font(.body)
                 }
+                .tint(prefs.accentTheme.color)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
             }
 
             if prefs.hapticsEnabled {
-                Section("何时触发震动") {
+                UUSAYCardGroup("何时触发震动") {
                     Toggle("打开侧边栏", isOn: $prefs.hapticSidebar)
+                        .tint(prefs.accentTheme.color)
+                        .padding(.horizontal, 16).padding(.vertical, 11)
+                    UUSAYCardDivider()
                     Toggle("按下按钮", isOn: $prefs.hapticButtons)
+                        .tint(prefs.accentTheme.color)
+                        .padding(.horizontal, 16).padding(.vertical, 11)
+                    UUSAYCardDivider()
                     Toggle("助手完成回复", isOn: $prefs.hapticReplies)
+                        .tint(prefs.accentTheme.color)
+                        .padding(.horizontal, 16).padding(.vertical, 11)
+                    UUSAYCardDivider()
                     Toggle("语音模式", isOn: $prefs.hapticVoice)
+                        .tint(prefs.accentTheme.color)
+                        .padding(.horizontal, 16).padding(.vertical, 11)
                 }
             }
         }
-        .tint(prefs.accentTheme.color)
-        .listStyle(.insetGrouped)
-        .navigationTitle("触觉反馈")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -254,27 +279,37 @@ public struct VoiceSettingsView: View {
     public var body: some View {
         @Bindable var prefs = store.prefs
 
-        List {
-            Section("听写识别") {
-                Picker("识别语言", selection: $prefs.voiceLocale) {
-                    Text("简体中文").tag("zh-CN")
-                    Text("English").tag("en-US")
-                    Text("粵語").tag("zh-HK")
+        UUSAYUnifiedPage(title: "语音", leadingMode: .back) {
+            UUSAYCardGroup("听写识别") {
+                HStack {
+                    Text("识别语言").font(.body)
+                    Spacer()
+                    Picker("识别语言", selection: $prefs.voiceLocale) {
+                        Text("简体中文").tag("zh-CN")
+                        Text("English").tag("en-US")
+                        Text("粵語").tag("zh-HK")
+                    }
+                    .labelsHidden()
+                    .tint(.secondary)
                 }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 50)
+
+                UUSAYCardDivider()
+
                 Toggle(isOn: $prefs.voiceAutoSend) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("说完自动发送")
+                        Text("说完自动发送").font(.body)
                         Text("关闭时将识别文字填入输入框方便检查修改")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
+                .tint(prefs.accentTheme.color)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
         }
-        .tint(prefs.accentTheme.color)
-        .listStyle(.insetGrouped)
-        .navigationTitle("语音")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -288,17 +323,15 @@ public struct SecuritySettingsView: View {
     public var body: some View {
         @Bindable var prefs = store.prefs
 
-        List {
-            Section {
+        UUSAYUnifiedPage(title: "安全锁定", leadingMode: .back) {
+            UUSAYCardGroup(footer: "你的服务器口令始终加密存放在本机 iPhone 钥匙串中。") {
                 Toggle("打开应用时需要面容 ID 或密码", isOn: $prefs.faceIDLockEnabled)
-            } footer: {
-                Text("你的服务器口令始终加密存放在本机 iPhone 钥匙串中。")
+                    .font(.body)
+                    .tint(prefs.accentTheme.color)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
             }
         }
-        .tint(prefs.accentTheme.color)
-        .listStyle(.insetGrouped)
-        .navigationTitle("安全锁定")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -311,36 +344,26 @@ public struct StorageSettingsView: View {
     public init() {}
 
     public var body: some View {
-        List {
-            Section {
-                HStack {
-                    Text("本地会话与接口缓存")
-                    Spacer()
-                    Text(ByteFormatter.format(cacheSize))
-                        .foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("缓存使用情况")
-            } footer: {
-                Text("已缓存的数据会从服务器重新拉取，清除不会删除你的历史对话。")
+        UUSAYUnifiedPage(title: "存储与缓存", leadingMode: .back) {
+            UUSAYCardGroup("缓存使用情况", footer: "已缓存的数据会从服务器重新拉取，清除不会删除你的历史对话。") {
+                UUSAYRowContent(title: "本地会话与接口缓存", value: ByteFormatter.format(cacheSize))
             }
 
-            Section {
-                Button(role: .destructive) {
+            UUSAYCardGroup {
+                Button {
                     store.clearLocalCache()
                     cacheSize = store.localCacheSizeBytes()
                 } label: {
-                    HStack {
-                        Spacer()
-                        Text("清除缓存")
-                        Spacer()
-                    }
+                    Text("清除缓存")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 50)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle("存储与缓存")
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             cacheSize = store.localCacheSizeBytes()
         }

@@ -2,6 +2,14 @@ import Foundation
 import Network
 import SwiftUI
 
+public enum WorkspaceTab: Hashable, Sendable {
+    case chat
+    case terminal
+    case files
+    case hostHealth
+    case agentProfile
+}
+
 public enum AppDestination: Hashable, Sendable {
     case terminal
     case files(initialPath: String)
@@ -51,14 +59,18 @@ public final class AppStore {
     public var isLocked = false
     public var isOffline = false
 
-    // Navigation & Shell chrome
+    // Navigation & Spatial Causality Shell State
+    public var activeTab: WorkspaceTab = .chat
     public var path = NavigationPath()
     public var isSidebarOpen = false
+    public var isSidebarSearchActive = false
     public var showSettingsSheet = false
     public var showConnectSheet = false
-    public var showProfileSheet = false
-    public var showNodePopover = false
     public var toast: ToastMessage?
+
+    // Optional speech stopper hooked by MessageSpeechPlayer
+    @ObservationIgnored
+    public var stopSpeechHandler: (() -> Void)?
 
     // Cached Server State (SWR)
     public var sessions: [SessionSummary] = []
@@ -208,6 +220,8 @@ public final class AppStore {
         api = client
         isLocked = false
         showConnectSheet = false
+        activeTab = .chat
+        path = NavigationPath()
         chat.resetDraft(prefs: prefs)
         showToast("已连接到 \(node.name)")
         await refreshAll()
@@ -218,16 +232,25 @@ public final class AppStore {
             showConnectSheet = true
             return
         }
+        stopSpeechHandler?()
+        voice.cancel()
         activeNode = node
         KeychainStore.saveActiveNodeId(node.id)
         api = APIClient(baseURL: node.baseURL, token: token)
         loadSWRCache(nodeId: node.id)
+        activeTab = .chat
+        path = NavigationPath()
         chat.resetDraft(prefs: prefs)
-        isSidebarOpen = false
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+            isSidebarOpen = false
+            isSidebarSearchActive = false
+        }
         await refreshAll()
     }
 
     public func disconnectActiveNode() async {
+        stopSpeechHandler?()
+        voice.cancel()
         if let api { await api.logout() }
         if let node = activeNode {
             KeychainStore.deleteToken(forNodeId: node.id)
@@ -241,6 +264,8 @@ public final class AppStore {
         status = nil
         outboxItems = []
         KeychainStore.saveActiveNodeId(nil)
+        activeTab = .chat
+        path = NavigationPath()
         chat.resetDraft(prefs: prefs)
         showConnectSheet = true
     }
@@ -335,21 +360,41 @@ public final class AppStore {
         }
     }
 
-    // MARK: - Sessions Navigation
+    // MARK: - Spatial Causality Navigation
+
+    public func selectTab(_ tab: WorkspaceTab) {
+        HapticsEngine.button(prefs, style: .light)
+        activeTab = tab
+        path = NavigationPath()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+            isSidebarOpen = false
+            isSidebarSearchActive = false
+        }
+    }
 
     public func startNewChat() {
         HapticsEngine.button(prefs, style: .light)
+        stopSpeechHandler?()
+        voice.cancel()
         chat.resetDraft(prefs: prefs)
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+        activeTab = .chat
+        path = NavigationPath()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
             isSidebarOpen = false
+            isSidebarSearchActive = false
         }
     }
 
     public func openSession(_ summary: SessionSummary) async {
         guard let api else { return }
         HapticsEngine.button(prefs, style: .light)
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+        stopSpeechHandler?()
+        voice.cancel()
+        activeTab = .chat
+        path = NavigationPath()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
             isSidebarOpen = false
+            isSidebarSearchActive = false
         }
         await chat.loadSession(id: summary.id, title: prefs.displayTitle(for: summary), api: api, prefs: prefs)
     }
@@ -373,8 +418,9 @@ public final class AppStore {
 
     public func push(_ destination: AppDestination) {
         HapticsEngine.button(prefs, style: .light)
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
             isSidebarOpen = false
+            isSidebarSearchActive = false
         }
         path.append(destination)
     }

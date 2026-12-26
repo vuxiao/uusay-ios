@@ -46,6 +46,8 @@ public struct DisplayMessage: Identifiable, Equatable, Sendable {
     public var elapsedSeconds: Int
     public var statusHint: String
     public var attachedFilenames: [String]
+    /// Exact index of this message in the server session's raw `messages` array (used for edit & regenerate rewind).
+    public var rawMessageIndex: Int?
 
     public init(
         id: String = UUID().uuidString,
@@ -58,7 +60,8 @@ public struct DisplayMessage: Identifiable, Equatable, Sendable {
         isWorkExpanded: Bool = false,
         elapsedSeconds: Int = 0,
         statusHint: String = "",
-        attachedFilenames: [String] = []
+        attachedFilenames: [String] = [],
+        rawMessageIndex: Int? = nil
     ) {
         self.id = id
         self.role = role
@@ -73,6 +76,7 @@ public struct DisplayMessage: Identifiable, Equatable, Sendable {
         self.elapsedSeconds = elapsedSeconds
         self.statusHint = statusHint
         self.attachedFilenames = attachedFilenames
+        self.rawMessageIndex = rawMessageIndex
     }
 
     public mutating func reparse() {
@@ -98,7 +102,12 @@ public final class ChatViewModel {
     public var sessionGrants: [String] = []
     public var sessionFiles: [String] = []
 
-    // Per-session live display overrides (from top-left avatar Liquid Glass popover)
+    // Doubao-style Edit & Regenerate state
+    public var editingMessageId: String?
+    public var editingDisplayIndex: Int?
+    public var editingRawIndex: Int?
+
+    // Per-session live display settings (from native top-left Liquid Glass Menu)
     public var showToolCalls: Bool = true
     public var showThinking: Bool = true
     public var foldFinishedTurns: Bool = true
@@ -118,6 +127,8 @@ public final class ChatViewModel {
 
     public var totalMessageCount: Int { messages.count }
 
+    public var isEditing: Bool { editingMessageId != nil }
+
     public func resetDraft(prefs: PreferencesStore) {
         stopStreaming(api: nil)
         sessionId = nil
@@ -131,16 +142,27 @@ public final class ChatViewModel {
         isUserScrolledUp = false
         sessionGrants = []
         sessionFiles = []
+        editingMessageId = nil
+        editingDisplayIndex = nil
+        editingRawIndex = nil
         showToolCalls = prefs.defaultShowToolCalls
         showThinking = prefs.defaultShowThinking
         foldFinishedTurns = prefs.defaultFoldFinishedTurns
         showMemoryUpdates = prefs.defaultShowMemoryUpdates
     }
 
+    public func toggleWorkExpanded(messageId: String) {
+        guard let idx = messages.firstIndex(where: { $0.id == messageId }) else { return }
+        messages[idx].isWorkExpanded.toggle()
+    }
+
     public func loadSession(id: String, title: String, api: APIClient, prefs: PreferencesStore) async {
         stopStreaming(api: nil)
         sessionId = id
         sessionTitle = title
+        editingMessageId = nil
+        editingDisplayIndex = nil
+        editingRawIndex = nil
         showToolCalls = prefs.defaultShowToolCalls
         showThinking = prefs.defaultShowThinking
         foldFinishedTurns = prefs.defaultFoldFinishedTurns
@@ -174,7 +196,12 @@ public final class ChatViewModel {
             switch msg.role {
             case "user":
                 pendingTools.removeAll()
-                result.append(DisplayMessage(id: "u-\(idx)", role: "user", content: msg.content))
+                result.append(DisplayMessage(
+                    id: "u-\(idx)",
+                    role: "user",
+                    content: msg.content,
+                    rawMessageIndex: idx
+                ))
             case "tool":
                 let name = msg.toolName ?? "tool"
                 let step = WorkStepItem(
@@ -207,7 +234,8 @@ public final class ChatViewModel {
                     role: "assistant",
                     content: msg.content,
                     workSteps: pendingTools,
-                    isWorkExpanded: false
+                    isWorkExpanded: false,
+                    rawMessageIndex: idx
                 ))
                 pendingTools.removeAll()
             default:
@@ -218,6 +246,77 @@ public final class ChatViewModel {
             result.append(DisplayMessage(id: "a-tail", role: "assistant", content: "", workSteps: pendingTools))
         }
         return result
+    }
+
+    // MARK: - Edit & Regenerate (Doubao Style via /api/sessions/{id}/rewind)
+
+    public func beginEditing(messageId: String) {
+        guard !isStreaming,
+              let idx = messages.firstIndex(where: { $0.id == messageId && $0.role == "user" }) else {
+            return
+        }
+        editingMessageId = messageId
+        editingDisplayIndex = idx
+        editingRawIndex = messages[idx].rawMessageIndex
+        inputText = messages[idx].content
+    }
+
+    public func cancelEditing() {
+        editingMessageId = nil
+        editingDisplayIndex = nil
+        editingRawIndex = nil
+        inputText = ""
+    }
+
+    public func commitEditAndRegenerate(store: AppStore) async {
+        guard let api = store.api,
+              let sid = sessionId,
+              let msgId = editingMessageId,
+              let displayIdx = messages.firstIndex(where: { $0.id == msgId }) else {
+            cancelEditing()
+            return
+        }
+
+        let editedText = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !editedText.isEmpty else {
+            store.showToast("内容不能为空", isError: true)
+            return
+        }
+
+        // Resolve exact server raw message index (fallback to counting user messages if sent locally)
+        var targetRawIdx = editingRawIndex ?? messages[displayIdx].rawMessageIndex
+        if targetRawIdx == nil {
+            let userOrdinal = messages[...displayIdx].filter { $0.role == "user" }.count - 1
+            if let detail = try? await api.getSession(id: sid) {
+                var seenUsers = 0
+                for (rIdx, m) in detail.messages.enumerated() where m.role == "user" {
+                    if seenUsers == userOrdinal {
+                        targetRawIdx = rIdx
+                        break
+                    }
+                    seenUsers += 1
+                }
+            }
+        }
+
+        guard let rewindCount = targetRawIdx else {
+            store.showToast("无法定位该条消息记录", isError: true)
+            cancelEditing()
+            return
+        }
+
+        stopStreaming(api: api)
+        do {
+            _ = try await api.rewindSession(id: sid, messageCount: max(0, rewindCount))
+            messages.removeSubrange(displayIdx...)
+            editingMessageId = nil
+            editingDisplayIndex = nil
+            editingRawIndex = nil
+            inputText = editedText
+            await send(store: store)
+        } catch {
+            store.showToast("修改失败：\(error.localizedDescription)", isError: true)
+        }
     }
 
     // MARK: - Sending & Streaming
@@ -293,7 +392,9 @@ public final class ChatViewModel {
         }
 
         // Append user + assistant placeholder messages
+        let userMsgId = UUID().uuidString
         messages.append(DisplayMessage(
+            id: userMsgId,
             role: "user",
             content: outgoingText,
             attachedFilenames: uploadedNames
@@ -309,7 +410,6 @@ public final class ChatViewModel {
             statusHint: "正在思考..."
         ))
 
-        let assistantIndex = messages.count - 1
         isStreaming = true
         isThinkingPhase = true
         currentPhaseLabel = "正在思考..."
@@ -468,7 +568,6 @@ public final class ChatViewModel {
                     self.messages[idx].content += bufferedDelta
                 }
                 self.finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil)
-                _ = assistantIndex
             } catch {
                 self?.finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: error.localizedDescription)
             }
@@ -503,6 +602,7 @@ public final class ChatViewModel {
     }
 
     private func throttledReparse(index: Int) {
+        guard messages.indices.contains(index) else { return }
         let now = ContinuousClock.now
         if now - lastReparseTime >= .milliseconds(55) {
             lastReparseTime = now
@@ -538,6 +638,20 @@ public final class ChatViewModel {
         Task {
             await store.refreshSessionsOnly()
             await store.refreshOutboxOnly()
+            // Sync exact rawMessageIndex after turn completes so future edits hit exact server offset
+            if let api = store.api, let detail = try? await api.getSession(id: sessionId) {
+                await MainActor.run {
+                    guard self.sessionId == sessionId else { return }
+                    let serverUserIndices = detail.messages.enumerated().compactMap { $0.element.role == "user" ? $0.offset : nil }
+                    var userSeen = 0
+                    for mIdx in self.messages.indices where self.messages[mIdx].role == "user" {
+                        if userSeen < serverUserIndices.count {
+                            self.messages[mIdx].rawMessageIndex = serverUserIndices[userSeen]
+                        }
+                        userSeen += 1
+                    }
+                }
+            }
         }
     }
 
@@ -588,12 +702,14 @@ public final class ChatViewModel {
         }
     }
 
-    // MARK: - Trajectory Controls (Fork / Compact / Rewind / Retry)
+    // MARK: - Trajectory Controls (Fork / Compact / Retry)
 
-    public func forkAt(messageIndex: Int, store: AppStore) async {
-        guard let api = store.api, let sid = sessionId else { return }
+    public func forkAt(messageId: String, store: AppStore) async {
+        guard let api = store.api, let sid = sessionId,
+              let displayIdx = messages.firstIndex(where: { $0.id == messageId }) else { return }
+        let msgCount = (messages[displayIdx].rawMessageIndex.map { $0 + 1 }) ?? max(1, displayIdx + 1)
         do {
-            let forked = try await api.forkSession(id: sid, messageCount: max(1, messageIndex + 1), title: "\(sessionTitle) 分支")
+            let forked = try await api.forkSession(id: sid, messageCount: msgCount, title: "\(sessionTitle) 分支")
             await store.refreshSessionsOnly()
             await loadSession(id: forked.id, title: forked.title, api: api, prefs: store.prefs)
             store.showToast("已创建新的分支对话")

@@ -1,15 +1,52 @@
 import AVFoundation
 import SwiftUI
+import UIKit
+
+@MainActor
+public final class MessageSpeechPlayer {
+    public static let shared = MessageSpeechPlayer()
+    private let synth = AVSpeechSynthesizer()
+
+    public func speak(_ utterance: AVSpeechUtterance) {
+        if synth.isSpeaking {
+            synth.stopSpeaking(at: .immediate)
+        } else {
+            synth.speak(utterance)
+        }
+    }
+
+    public func stop() {
+        if synth.isSpeaking {
+            synth.stopSpeaking(at: .immediate)
+        }
+    }
+}
 
 public struct MessageRowView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
-    @Binding var message: DisplayMessage
-    let messageIndex: Int
 
-    public init(message: Binding<DisplayMessage>, messageIndex: Int) {
-        self._message = message
-        self.messageIndex = messageIndex
+    let message: DisplayMessage
+    let onToggleWork: () -> Void
+    let onEditUserMessage: () -> Void
+    let onQuoteText: (String) -> Void
+    let onFork: () -> Void
+    let onRetry: () -> Void
+
+    public init(
+        message: DisplayMessage,
+        onToggleWork: @escaping () -> Void,
+        onEditUserMessage: @escaping () -> Void,
+        onQuoteText: @escaping (String) -> Void,
+        onFork: @escaping () -> Void,
+        onRetry: @escaping () -> Void
+    ) {
+        self.message = message
+        self.onToggleWork = onToggleWork
+        self.onEditUserMessage = onEditUserMessage
+        self.onQuoteText = onQuoteText
+        self.onFork = onFork
+        self.onRetry = onRetry
     }
 
     public var body: some View {
@@ -27,7 +64,18 @@ public struct MessageRowView: View {
     }
 
     private var userRow: some View {
-        VStack(alignment: .trailing, spacing: 6) {
+        let baseSize = 16 * store.prefs.textScale
+        let attr = MarkdownInlineRenderer.attributedString(
+            from: message.content,
+            fontSize: baseSize,
+            textColor: UIColor.label,
+            secondaryColor: UIColor.secondaryLabel,
+            codeBackground: UIColor.label.withAlphaComponent(0.08),
+            accentColor: UIColor(store.prefs.accentTheme.color),
+            lineSpacing: 3
+        )
+
+        return VStack(alignment: .trailing, spacing: 6) {
             if !message.attachedFilenames.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -37,21 +85,44 @@ public struct MessageRowView: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                                .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
                         }
                     }
                 }
             }
-            Text(message.content)
-                .font(.system(size: 16 * store.prefs.textScale))
-                .foregroundStyle(.primary)
-                .textSelection(.enabled)
-                .padding(.horizontal, 15)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(scheme == .dark ? Color(white: 0.16) : Color(red: 0.935, green: 0.945, blue: 0.965))
-                )
+
+            SelectableTextView(
+                attributedText: attr,
+                tintColor: store.prefs.accentTheme.color,
+                hugContent: true,
+                onQuote: onQuoteText,
+                onEdit: onEditUserMessage
+            )
+            .padding(.horizontal, 15)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(scheme == .dark ? Color(white: 0.16) : Color(red: 0.945, green: 0.952, blue: 0.968))
+            )
+            .contextMenu {
+                Button {
+                    onEditUserMessage()
+                } label: {
+                    Label("修改并重新生成", systemImage: "pencil")
+                }
+                Button {
+                    UIPasteboard.general.string = message.content
+                    HapticsEngine.button(store.prefs, style: .light)
+                    store.showToast("已复制")
+                } label: {
+                    Label("拷贝", systemImage: "doc.on.doc")
+                }
+                Button {
+                    onQuoteText(message.content)
+                } label: {
+                    Label("引用追问", systemImage: "text.quote")
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 48)
@@ -59,29 +130,25 @@ public struct MessageRowView: View {
 
     private var assistantRow: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Collapsible Thinking & Tool Activity Capsule (with animated dots + tappable arrow)
             let hasWork = !message.workSteps.isEmpty || !message.subagents.isEmpty || (message.isStreaming && store.chat.showThinking)
             if hasWork && (store.chat.showToolCalls || store.chat.showThinking || message.isStreaming) {
                 workDisclosureBar
             }
 
-            // Inline Subagent Collaboration Cards (when expanded or running)
             if !message.subagents.isEmpty && (message.isWorkExpanded || message.subagents.contains(where: { !$0.done })) {
                 ForEach(message.subagents) { sa in
                     SubagentCardView(subagent: sa)
                 }
             }
 
-            // Inline 3-choice Approval Cards
             ForEach(message.outboxItems) { item in
                 InlineApprovalCardView(item: item)
             }
 
-            // Assistant Content (Standard unboxed OR Bubbles)
             if !message.content.isEmpty {
                 let rendered = VStack(alignment: .leading, spacing: 10) {
                     ForEach(message.blocks) { block in
-                        MarkdownBlockView(block: block)
+                        MarkdownBlockView(block: block, onQuote: onQuoteText)
                     }
                 }
 
@@ -91,14 +158,17 @@ public struct MessageRowView: View {
                         .padding(.vertical, 12)
                         .background(
                             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .fill(UUSAYTheme.elevatedBackground(scheme))
+                                .fill(UUSAYTheme.cardBackground(scheme))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .strokeBorder(UUSAYTheme.cardStroke(scheme), lineWidth: 0.75)
                         )
                 } else {
                     rendered
                 }
             }
 
-            // Mentioned server file chips (tap to jump straight into Live Code Editor)
             if !message.mentionedFiles.isEmpty && !message.isStreaming {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -116,12 +186,8 @@ public struct MessageRowView: View {
                                 .foregroundStyle(.primary)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 7)
-                                .background(
-                                    Capsule().fill(Color.primary.opacity(0.06))
-                                )
-                                .overlay(
-                                    Capsule().strokeBorder(UUSAYTheme.hairline(scheme), lineWidth: 0.75)
-                                )
+                                .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
+                                .overlay(Capsule().strokeBorder(UUSAYTheme.hairline(scheme), lineWidth: 0.75))
                             }
                             .buttonStyle(.plain)
                         }
@@ -129,7 +195,6 @@ public struct MessageRowView: View {
                 }
             }
 
-            // Minimal Monochrome Footer Action Bar (like Gemini/Hermes)
             if !message.isStreaming && !message.content.isEmpty {
                 footerActions
             }
@@ -139,12 +204,7 @@ public struct MessageRowView: View {
 
     private var workDisclosureBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button {
-                HapticsEngine.button(store.prefs, style: .soft)
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                    message.isWorkExpanded.toggle()
-                }
-            } label: {
+            Button(action: onToggleWork) {
                 HStack(spacing: 8) {
                     if message.isStreaming {
                         BreathingDotsView(color: store.prefs.accentTheme.color)
@@ -205,8 +265,8 @@ public struct MessageRowView: View {
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.primary.opacity(0.04))
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(UUSAYTheme.subtleFill(scheme))
                         )
                     }
                 }
@@ -268,23 +328,15 @@ public struct MessageRowView: View {
             .accessibilityLabel("朗读")
 
             Menu {
-                Button {
-                    Task { await store.chat.forkAt(messageIndex: messageIndex, store: store) }
-                } label: {
+                Button(action: onFork) {
                     Label("创建新的分支对话", systemImage: "arrow.triangle.branch")
                 }
                 if !message.workSteps.isEmpty {
-                    Button {
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                            message.isWorkExpanded.toggle()
-                        }
-                    } label: {
+                    Button(action: onToggleWork) {
                         Label(message.isWorkExpanded ? "收起执行步骤" : "查看执行步骤", systemImage: "list.bullet.rectangle")
                     }
                 }
-                Button {
-                    Task { await store.chat.retryLast(store: store) }
-                } label: {
+                Button(action: onRetry) {
                     Label("重试这一轮", systemImage: "arrow.clockwise")
                 }
             } label: {
@@ -298,22 +350,10 @@ public struct MessageRowView: View {
     }
 }
 
-@MainActor
-private final class MessageSpeechPlayer {
-    static let shared = MessageSpeechPlayer()
-    private let synth = AVSpeechSynthesizer()
-    func speak(_ utterance: AVSpeechUtterance) {
-        if synth.isSpeaking {
-            synth.stopSpeaking(at: .immediate)
-        } else {
-            synth.speak(utterance)
-        }
-    }
-}
-
 // MARK: - Subagent Card
 
 private struct SubagentCardView: View {
+    @Environment(\.colorScheme) private var scheme
     let subagent: SubagentCardModel
     @State private var expanded = false
 
@@ -326,7 +366,7 @@ private struct SubagentCardView: View {
             } label: {
                 HStack(spacing: 8) {
                     if !subagent.done {
-                        BreathingDotsView(color: .blue)
+                        BreathingDotsView(color: .primary)
                     } else {
                         Image(systemName: subagent.ok ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.xmark")
                             .foregroundStyle(subagent.ok ? .green : .red)
@@ -359,7 +399,11 @@ private struct SubagentCardView: View {
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color.blue.opacity(0.06))
+                .fill(UUSAYTheme.subtleFill(scheme))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(UUSAYTheme.cardStroke(scheme), lineWidth: 0.75)
         )
     }
 }
@@ -385,10 +429,10 @@ public struct InlineApprovalCardView: View {
                 Spacer()
                 Text(item.effectLabel)
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(item.isReversible ? Color.blue : Color.orange)
+                    .foregroundStyle(item.isReversible ? Color.primary : Color.orange)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill((item.isReversible ? Color.blue : Color.orange).opacity(0.12)))
+                    .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
             }
 
             Text(item.reason.isEmpty ? ChatViewModel.friendlyToolName(item.tool) : item.reason)
@@ -403,8 +447,8 @@ public struct InlineApprovalCardView: View {
                         .padding(8)
                 }
                 .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.primary.opacity(0.05))
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(UUSAYTheme.subtleFill(scheme))
                 )
             }
 
@@ -429,7 +473,7 @@ public struct InlineApprovalCardView: View {
                             .font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity)
                             .frame(minHeight: 36)
-                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                            .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
                             .foregroundStyle(.primary)
                     }
                     .buttonStyle(.plain)
@@ -450,71 +494,102 @@ public struct InlineApprovalCardView: View {
         }
         .padding(14)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(UUSAYTheme.elevatedBackground(scheme))
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(UUSAYTheme.cardBackground(scheme))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(item.isPending ? Color.orange.opacity(0.35) : UUSAYTheme.hairline(scheme), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(item.isPending ? Color.orange.opacity(0.42) : UUSAYTheme.cardStroke(scheme), lineWidth: 1)
         )
     }
 }
 
-// MARK: - Markdown Block Views
+// MARK: - Markdown Block Views (CJK-safe + Native Blue Selection)
 
 private struct MarkdownBlockView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
     let block: MarkdownBlock
+    let onQuote: (String) -> Void
 
     var body: some View {
         let baseSize = 16 * store.prefs.textScale
+        let codeBg = scheme == .dark ? UIColor.white.withAlphaComponent(0.12) : UIColor.black.withAlphaComponent(0.06)
+        let accentUI = UIColor(store.prefs.accentTheme.color)
+
         switch block {
         case .heading(_, let level, let text):
-            Text(inlineAttr(text))
-                .font(.system(size: level == 1 ? baseSize + 5 : (level == 2 ? baseSize + 3 : baseSize + 1), weight: .semibold))
+            let size = level == 1 ? baseSize + 5 : (level == 2 ? baseSize + 3 : baseSize + 1)
+            let attr = MarkdownInlineRenderer.attributedString(
+                from: text,
+                fontSize: size,
+                textColor: UIColor.label,
+                secondaryColor: UIColor.secondaryLabel,
+                codeBackground: codeBg,
+                accentColor: accentUI,
+                baseWeight: .semibold,
+                lineSpacing: 2.5
+            )
+            SelectableTextView(attributedText: attr, tintColor: store.prefs.accentTheme.color, onQuote: onQuote)
                 .padding(.top, 4)
+
         case .paragraph(_, let text):
-            Text(inlineAttr(text))
-                .font(.system(size: baseSize))
-                .lineSpacing(4)
-                .textSelection(.enabled)
+            let attr = MarkdownInlineRenderer.attributedString(
+                from: text,
+                fontSize: baseSize,
+                textColor: UIColor.label,
+                secondaryColor: UIColor.secondaryLabel,
+                codeBackground: codeBg,
+                accentColor: accentUI,
+                lineSpacing: 4.5
+            )
+            SelectableTextView(attributedText: attr, tintColor: store.prefs.accentTheme.color, onQuote: onQuote)
+
         case .listItem(_, let marker, let text):
+            let attr = MarkdownInlineRenderer.attributedString(
+                from: text,
+                fontSize: baseSize,
+                textColor: UIColor.label,
+                secondaryColor: UIColor.secondaryLabel,
+                codeBackground: codeBg,
+                accentColor: accentUI,
+                lineSpacing: 3.5
+            )
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(marker)
                     .font(.system(size: baseSize, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(minWidth: marker == "•" ? 10 : 18, alignment: .leading)
-                Text(inlineAttr(text))
-                    .font(.system(size: baseSize))
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
+                SelectableTextView(attributedText: attr, tintColor: store.prefs.accentTheme.color, onQuote: onQuote)
             }
+
         case .blockquote(_, let text):
+            let attr = MarkdownInlineRenderer.attributedString(
+                from: text,
+                fontSize: baseSize - 0.5,
+                textColor: UIColor.secondaryLabel,
+                secondaryColor: UIColor.tertiaryLabel,
+                codeBackground: codeBg,
+                accentColor: accentUI,
+                lineSpacing: 3.5
+            )
             HStack(spacing: 10) {
                 Capsule()
                     .fill(store.prefs.accentTheme.color.opacity(0.55))
                     .frame(width: 3)
-                Text(inlineAttr(text))
-                    .font(.system(size: baseSize - 0.5))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                SelectableTextView(attributedText: attr, tintColor: store.prefs.accentTheme.color, onQuote: onQuote)
             }
             .padding(.vertical, 2)
+
         case .codeBlock(_, let lang, let code):
             AdaptiveCodeBlockView(language: lang, code: code)
+
         case .table(_, let headers, let rows):
             MarkdownTableView(headers: headers, rows: rows)
+
         case .divider:
             Divider().padding(.vertical, 4)
         }
-    }
-
-    private func inlineAttr(_ raw: String) -> AttributedString {
-        if let attr = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-            return attr
-        }
-        return AttributedString(raw)
     }
 }
 
@@ -549,7 +624,7 @@ public struct AdaptiveCodeBlockView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(scheme == .dark ? Color(white: 0.14) : Color(red: 0.93, green: 0.94, blue: 0.96))
+            .background(scheme == .dark ? Color(white: 0.14) : Color(red: 0.94, green: 0.945, blue: 0.96))
 
             let textView = Text(code)
                 .font(.system(size: 13 * store.prefs.textScale, design: .monospaced))
@@ -566,18 +641,16 @@ public struct AdaptiveCodeBlockView: View {
                 }
             }
         }
-        .background(scheme == .dark ? Color(white: 0.08) : Color(red: 0.965, green: 0.972, blue: 0.985))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(scheme == .dark ? Color(white: 0.08) : Color(red: 0.97, green: 0.975, blue: 0.985))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(UUSAYTheme.hairline(scheme), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(UUSAYTheme.cardStroke(scheme), lineWidth: 0.75)
         )
     }
 }
 
 private struct MarkdownTableView: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.colorScheme) private var scheme
     let headers: [String]
     let rows: [[String]]
 

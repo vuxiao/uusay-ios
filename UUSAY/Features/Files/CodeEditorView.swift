@@ -43,113 +43,139 @@ public struct CodeEditorView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            if isLoading {
-                Spacer()
-                ProgressView("读取文件中...")
-                Spacer()
-            } else if let errorMessage {
-                ContentUnavailableView("无法打开文件", systemImage: "exclamationmark.triangle", description: Text(errorMessage))
-            } else if let imageData, let uiImg = UIImage(data: imageData) {
-                ScrollView([.horizontal, .vertical]) {
-                    Image(uiImage: uiImg)
-                        .resizable()
-                        .scaledToFit()
-                        .padding()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if isBinary {
-                ContentUnavailableView("二进制文件", systemImage: "doc.zipper", description: Text("该文件不支持文本编辑，你可以导出保存到手机。"))
-            } else {
-                TextEditor(text: $content)
-                    .font(.system(size: 13.5 * store.prefs.textScale, design: .monospaced))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .disabled(!isWritable)
-                    .padding(.horizontal, 8)
-                    .scrollContentBackground(.hidden)
-                    .background(UUSAYTheme.surfaceBackground(scheme))
-            }
+        ZStack(alignment: .top) {
+            UUSAYTheme.surfaceBackground(scheme)
+                .ignoresSafeArea()
 
-            Divider().opacity(0.5)
-
-            // Bottom meta status bar
-            HStack(spacing: 10) {
-                if isDirty {
-                    Circle().fill(Color.orange).frame(width: 7, height: 7)
-                }
-                Text(filePath)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer()
-                if !isBinary && imageData == nil {
-                    Text("\(lineCount) 行 · \(modeOctal)")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.tertiary)
-                } else {
-                    Text(ByteFormatter.format(fileSize))
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(UUSAYTheme.elevatedBackground(scheme))
-        }
-        .navigationTitle(isDirty ? "\(fileName) •" : fileName)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if let exportURL {
-                    ShareLink(item: exportURL) {
-                        Image(systemName: "square.and.arrow.up")
+            VStack(spacing: 0) {
+                Group {
+                    if isLoading {
+                        Spacer()
+                        ProgressView("读取文件中...")
+                        Spacer()
+                    } else if let errorMessage {
+                        Spacer()
+                        ContentUnavailableView("无法打开文件", systemImage: "exclamationmark.triangle", description: Text(errorMessage))
+                        Spacer()
+                    } else if let imageData, let uiImg = UIImage(data: imageData) {
+                        ScrollView([.horizontal, .vertical]) {
+                            Image(uiImage: uiImg)
+                                .resizable()
+                                .scaledToFit()
+                                .padding()
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if isBinary {
+                        Spacer()
+                        ContentUnavailableView("二进制文件", systemImage: "doc.zipper", description: Text("该文件不支持文本编辑，你可以导出保存到手机。"))
+                        Spacer()
+                    } else {
+                        TextEditor(text: $content)
+                            .font(.system(size: 13.5 * store.prefs.textScale, design: .monospaced))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .disabled(!isWritable)
+                            .padding(.horizontal, 10)
+                            .scrollContentBackground(.hidden)
                     }
                 }
-                Menu {
-                    if let api = store.api, !isBinary && imageData == nil {
-                        Button {
-                            Task {
-                                let data = content.data(using: .utf8) ?? Data()
-                                writeTempExport(data: data)
+                .padding(.top, 58)
+
+                Rectangle()
+                    .fill(UUSAYTheme.hairline(scheme))
+                    .frame(height: 0.6)
+
+                HStack(spacing: 10) {
+                    if isDirty {
+                        Circle().fill(Color.orange).frame(width: 7, height: 7)
+                    }
+                    Text(filePath)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    if !isBinary && imageData == nil {
+                        Text("\(lineCount) 行 · \(modeOctal)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.tertiary)
+                    } else {
+                        Text(ByteFormatter.format(fileSize))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(UUSAYTheme.surfaceBackground(scheme))
+            }
+
+            ProgressiveEdgeBlur(edge: .top, height: 108)
+                .ignoresSafeArea(edges: .top)
+
+            UUSAYUnifiedHeaderBar(title: isDirty ? "\(fileName) •" : fileName, leadingMode: .back) {
+                HStack(spacing: 4) {
+                    if let exportURL {
+                        ShareLink(item: exportURL) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .frame(width: 38, height: 38)
+                        }
+                    }
+
+                    Menu {
+                        if !isBinary && imageData == nil {
+                            Button {
+                                writeTempExport(data: content.data(using: .utf8) ?? Data())
+                                store.showToast("已准备导出文件")
+                            } label: {
+                                Label("准备导出分享", systemImage: "square.and.arrow.up")
                             }
-                            _ = api
+                        }
+                        Button {
+                            store.prefs.codeWrapLines.toggle()
                         } label: {
-                            Label("准备导出分享", systemImage: "square.and.arrow.up")
+                            Label(store.prefs.codeWrapLines ? "代码块关闭自动换行" : "代码块开启自动换行", systemImage: "text.word.spacing")
                         }
-                    }
-                    Button {
-                        store.prefs.codeWrapLines.toggle()
+                        if isWritable {
+                            Divider()
+                            Button(role: .destructive) {
+                                showDeleteConfirm = true
+                            } label: {
+                                Label("删除文件", systemImage: "trash")
+                            }
+                        }
                     } label: {
-                        Label(store.prefs.codeWrapLines ? "代码块关闭自动换行" : "代码块开启自动换行", systemImage: "text.word.spacing")
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 38, height: 38)
                     }
-                    if isWritable {
-                        Divider()
-                        Button(role: .destructive) {
-                            showDeleteConfirm = true
+
+                    if !isBinary && imageData == nil && isWritable {
+                        Button {
+                            Task { await save(force: false) }
                         } label: {
-                            Label("删除文件", systemImage: "trash")
+                            if isSaving {
+                                ProgressView().controlSize(.small).frame(width: 44, height: 36)
+                            } else {
+                                Text("保存")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(isDirty ? .primary : .tertiary)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 36)
+                            }
                         }
+                        .buttonStyle(.plain)
+                        .disabled(!isDirty || isSaving)
                     }
-                } label: {
-                    Image(systemName: "ellipsis")
                 }
-                if !isBinary && imageData == nil && isWritable {
-                    Button {
-                        Task { await save(force: false) }
-                    } label: {
-                        if isSaving {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("保存")
-                                .fontWeight(.semibold)
-                        }
-                    }
-                    .disabled(!isDirty || isSaving)
-                }
+                .padding(.horizontal, 4)
+                .uusayGlassCapsule(interactive: true)
             }
         }
+        .toolbar(.hidden, for: .navigationBar)
         .alert("检测到内容冲突", isPresented: $showConflictAlert) {
             Button("取消", role: .cancel) {}
             Button("重新加载") { Task { await load() } }

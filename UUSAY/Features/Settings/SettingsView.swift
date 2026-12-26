@@ -3,188 +3,141 @@ import SwiftUI
 public struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var searchQuery = ""
 
     public init() {}
 
-    private func matches(_ keywords: String) -> Bool {
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return q.isEmpty || keywords.lowercased().contains(q)
-    }
-
     public var body: some View {
         NavigationStack {
-            List {
-                // Signature Dark Sapphire Prism Node Banner
-                if searchQuery.isEmpty {
-                    Section {
-                        NavigationLink {
-                            AgentProfileView()
-                        } label: {
-                            HStack(spacing: 14) {
-                                UUSAYPrismMark(size: 46, accent: store.prefs.accentTheme.color)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(store.activeNode?.name ?? "uusay-001")
-                                        .font(.headline)
-                                        .foregroundStyle(.white)
-                                    Text(store.isOffline ? "离线模式" : "已连接 · \(store.activeModelDisplayName)")
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.78))
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                            }
-                            .padding(.vertical, 8)
-                            .padding(.horizontal, 4)
-                        }
-                        .listRowBackground(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0.04, green: 0.09, blue: 0.22),
-                                    Color(red: 0.12, green: 0.30, blue: 0.72),
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    }
-                }
-
-                // Group 1: App Experience
-                if matches("外观 主题 夜间 深色 浅色 字体 换行 对话 风格 气泡 键盘 折叠 触觉 震动 语音 听写") {
-                    Section("体验") {
-                        if matches("外观 主题 夜间 深色 浅色 字体 换行 强调色") {
-                            NavigationLink {
-                                AppearanceSettingsView()
-                            } label: {
-                                Label {
-                                    HStack {
-                                        Text("外观")
-                                        Spacer()
-                                        Text(store.prefs.appearanceMode.title)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                } icon: {
-                                    Image(systemName: "circle.lefthalf.filled")
-                                }
-                            }
-                        }
-
-                        if matches("对话 风格 气泡 标准 键盘 折叠 工具 思考") {
-                            NavigationLink {
-                                ChatBehaviorSettingsView()
-                            } label: {
-                                Label {
-                                    HStack {
-                                        Text("对话")
-                                        Spacer()
-                                        Text(store.prefs.chatStyle.title)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                } icon: {
-                                    Image(systemName: "bubble.left.and.bubble.right")
-                                }
-                            }
-                        }
-
-                        if matches("触觉 震动 反馈 手感") {
-                            NavigationLink {
-                                HapticsSettingsView()
-                            } label: {
-                                Label("触觉反馈", systemImage: "iphone.radiowaves.left.and.right")
-                            }
-                        }
-
-                        if matches("语音 听写 麦克风 语言 自动发送") {
-                            NavigationLink {
-                                VoiceSettingsView()
-                            } label: {
-                                Label("语音", systemImage: "waveform")
-                            }
-                        }
-                    }
-                }
-
-                // Group 2: Assistant Brain & VPS
-                if matches("助手 模型 接口 api 权限 审批 记忆 人设 技能 定时 任务 账本 主机") {
-                    Section("助手与主机") {
-                        if matches("模型 接口 api") {
-                            NavigationLink {
-                                ProvidersView()
-                            } label: {
-                                Label("模型与接口", systemImage: "cpu")
-                            }
-                        }
-                        if matches("助手 档案 权限 记忆 人设 技能 定时 任务 账本") {
-                            NavigationLink {
-                                AgentProfileView()
-                            } label: {
-                                Label("助手档案与权限", systemImage: "slider.horizontal.3")
-                            }
-                        }
-                    }
-                }
-
-                // Group 3: Storage & Security
-                if matches("存储 缓存 清理 面容 锁定 安全 连接 服务器 退出 断开") {
-                    Section("安全与数据") {
-                        if matches("面容 face id 锁定 安全") {
-                            NavigationLink {
-                                SecuritySettingsView()
-                            } label: {
-                                Label {
-                                    HStack {
-                                        Text("面容 ID 锁定")
-                                        Spacer()
-                                        Text(store.prefs.faceIDLockEnabled ? "已开启" : "已关闭")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                } icon: {
-                                    Image(systemName: "faceid")
-                                }
-                            }
-                        }
-                        if matches("存储 缓存 清理") {
-                            NavigationLink {
-                                StorageSettingsView()
-                            } label: {
-                                Label("存储与缓存", systemImage: "internaldrive")
-                            }
-                        }
-                        if matches("连接 服务器 节点 切换") {
-                            Button {
-                                store.showConnectSheet = true
-                            } label: {
-                                Label("添加或切换主机", systemImage: "server.rack")
+            UUSAYUnifiedPage(title: "设置", leadingMode: .close) {
+                // Node & Connection Identity Card (unified monochrome card language — zero clashing navy banner!)
+                UUSAYCardGroup("主机与节点") {
+                    NavigationLink(value: AppDestination.agentProfile) {
+                        HStack(spacing: 14) {
+                            UUSAYPrismMark(size: 40, accent: store.prefs.accentTheme.color)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(store.activeNode?.name ?? "未连接节点")
+                                    .font(.body.weight(.semibold))
                                     .foregroundStyle(.primary)
+                                Text(store.isOffline ? "离线模式" : "已连接 · \(store.activeModelDisplayName)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
                         }
-                        if matches("退出 断开") {
-                            Button(role: .destructive) {
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if store.nodes.count > 1 {
+                        ForEach(store.nodes.filter { $0.id != store.activeNode?.id }) { node in
+                            UUSAYCardDivider(leadingInset: 70)
+                            Button {
                                 dismiss()
-                                Task { await store.disconnectActiveNode() }
+                                Task { await store.switchNode(node) }
                             } label: {
-                                Label("断开当前主机", systemImage: "rectangle.portrait.and.arrow.right")
-                                    .foregroundStyle(.red)
+                                UUSAYRowContent(icon: "server.rack", title: node.name, subtitle: node.displayHost, value: "切换")
                             }
+                            .buttonStyle(.plain)
                         }
                     }
+
+                    UUSAYCardDivider(leadingInset: 54)
+                    Button {
+                        store.showConnectSheet = true
+                    } label: {
+                        UUSAYRowContent(icon: "plus", title: "添加或切换主机")
+                    }
+                    .buttonStyle(.plain)
                 }
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchQuery, prompt: "搜索设置")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+
+                // Group 1: Experience
+                UUSAYCardGroup("体验") {
+                    NavigationLink {
+                        AppearanceSettingsView()
+                    } label: {
+                        UUSAYRowContent(icon: "circle.lefthalf.filled", title: "外观", value: store.prefs.appearanceMode.title, showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+
+                    UUSAYCardDivider(leadingInset: 54)
+
+                    NavigationLink {
+                        ChatBehaviorSettingsView()
+                    } label: {
+                        UUSAYRowContent(icon: "bubble.left.and.bubble.right", title: "对话", value: store.prefs.chatStyle.title, showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+
+                    UUSAYCardDivider(leadingInset: 54)
+
+                    NavigationLink {
+                        HapticsSettingsView()
+                    } label: {
+                        UUSAYRowContent(icon: "iphone.radiowaves.left.and.right", title: "触觉反馈", value: store.prefs.hapticsEnabled ? "已开启" : "已关闭", showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+
+                    UUSAYCardDivider(leadingInset: 54)
+
+                    NavigationLink {
+                        VoiceSettingsView()
+                    } label: {
+                        UUSAYRowContent(icon: "waveform", title: "语音", showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Group 2: Assistant & Host
+                UUSAYCardGroup("助手与主机") {
+                    NavigationLink(value: AppDestination.providers) {
+                        UUSAYRowContent(icon: "cpu", title: "模型与接口", showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+
+                    UUSAYCardDivider(leadingInset: 54)
+
+                    NavigationLink(value: AppDestination.agentProfile) {
+                        UUSAYRowContent(icon: "slider.horizontal.3", title: "助手档案与权限", showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Group 3: Security & Data
+                UUSAYCardGroup("安全与数据") {
+                    NavigationLink {
+                        SecuritySettingsView()
+                    } label: {
+                        UUSAYRowContent(icon: "faceid", title: "面容 ID 锁定", value: store.prefs.faceIDLockEnabled ? "已开启" : "已关闭", showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+
+                    UUSAYCardDivider(leadingInset: 54)
+
+                    NavigationLink {
+                        StorageSettingsView()
+                    } label: {
+                        UUSAYRowContent(icon: "internaldrive", title: "存储与缓存", showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+
+                    UUSAYCardDivider(leadingInset: 54)
+
                     Button {
                         dismiss()
+                        Task { await store.disconnectActiveNode() }
                     } label: {
-                        Image(systemName: "xmark")
+                        UUSAYRowContent(icon: "rectangle.portrait.and.arrow.right", title: "断开当前主机", tint: .red)
                     }
-                    .accessibilityLabel("关闭设置")
+                    .buttonStyle(.plain)
                 }
             }
+            .uusayNavigationDestinations()
         }
     }
 }

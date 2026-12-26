@@ -15,8 +15,7 @@ public struct ComposerIslandView: View {
     @FocusState.Binding var isInputFocused: Bool
 
     @Namespace private var glassNS
-    @State private var showPlusSheet = false
-    @State private var showPlusPopover = false
+    @State private var isPlusExpanded = false
     @State private var showCamera = false
     @State private var showScanner = false
     @State private var showFileImporter = false
@@ -25,64 +24,133 @@ public struct ComposerIslandView: View {
     @State private var showInlinePhotosPicker = false
     @State private var lightbox: LightboxTarget?
 
+    // Press-and-hold voice gesture state
+    @State private var holdDetectTask: Task<Void, Never>?
+    @State private var didTriggerHold = false
+
     public init(isInputFocused: FocusState<Bool>.Binding) {
         self._isInputFocused = isInputFocused
     }
 
     private var isExpanded: Bool {
-        isInputFocused || !store.chat.inputText.isEmpty || !store.chat.attachments.isEmpty || store.voice.isRecording
+        isInputFocused
+            || isPlusExpanded
+            || store.chat.isEditing
+            || !store.chat.inputText.isEmpty
+            || !store.chat.attachments.isEmpty
     }
 
     private var permColor: Color {
         UUSAYTheme.permissionColor(store.autonomyMode, rootTakeover: store.rootTakeoverActive)
     }
 
+    private var canSend: Bool {
+        !store.chat.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.chat.attachments.isEmpty
+    }
+
     public var body: some View {
         @Bindable var chat = store.chat
 
-        VStack(alignment: .leading, spacing: 8) {
-            // Upward Liquid Glass popover when keyboard is UP (strict spatial causality: grows UP from `+`)
-            if showPlusPopover {
-                plusPopoverMenu
-                    .padding(.leading, 8)
-                    .transition(.scale(scale: 0.86, anchor: .bottomLeading).combined(with: .opacity))
-            }
+        GlassEffectContainer(spacing: 8) {
+            if store.voice.isRecording {
+                voiceRecordingBar
+                    .glassEffectID("composer-shell", in: glassNS)
+                    .padding(.horizontal, 12)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            } else {
+                // Single persistent TextField NEVER unmounted between collapsed & expanded states!
+                VStack(alignment: .leading, spacing: 0) {
+                    // Integrated Doubao-style Edit Banner
+                    if chat.isEditing {
+                        editBanner
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
 
-            GlassEffectContainer(spacing: 10) {
-                if store.voice.isRecording {
-                    voiceRecordingBar
-                        .glassEffectID("composer-shell", in: glassNS)
-                        .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.96)), removal: .opacity))
-                } else if isExpanded {
-                    expandedIsland(text: $chat.inputText)
-                        .glassEffectID("composer-shell", in: glassNS)
-                } else {
-                    collapsedCapsule
-                        .glassEffectID("composer-shell", in: glassNS)
+                    // Integrated Expanding `+` Tray (ONE seamless Liquid Glass container — zero detached sheet!)
+                    if isPlusExpanded {
+                        integratedPlusTray
+                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                    }
+
+                    // Attachment Thumbnail Preview Strip
+                    if !chat.attachments.isEmpty {
+                        attachmentStrip
+                            .padding(.top, 8)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+
+                    // Permanent Live Input Row
+                    HStack(alignment: .center, spacing: 4) {
+                        if !isExpanded {
+                            Button {
+                                togglePlus()
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 18, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 40, height: 40)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("展开附件与快捷功能")
+                        }
+
+                        TextField(
+                            chat.isEditing
+                                ? "修改你的消息..."
+                                : (chat.isStreaming ? "补充指令..." : "发消息或按住说话"),
+                            text: $chat.inputText,
+                            axis: .vertical
+                        )
+                        .lineLimit(isExpanded ? 1...6 : 1...1)
+                        .font(.system(size: 16 * store.prefs.textScale))
+                        .focused($isInputFocused)
+                        .submitLabel(.return)
+                        .padding(.horizontal, isExpanded ? 12 : 2)
+                        .padding(.top, isExpanded ? (chat.attachments.isEmpty && !chat.isEditing && !isPlusExpanded ? 10 : 6) : 0)
+                        .padding(.bottom, isExpanded ? 4 : 0)
+                        .frame(minHeight: 40)
+
+                        if !isExpanded {
+                            if chat.isStreaming {
+                                stopOrbButton(compact: true)
+                            } else {
+                                micControlButton(compact: true)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, isExpanded ? 2 : 6)
+                    .padding(.vertical, isExpanded ? 0 : 4)
+
+                    // Expanded Bottom Toolbar Row
+                    if isExpanded {
+                        expandedToolbarRow
+                            .padding(.horizontal, 6)
+                            .padding(.bottom, 6)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
                 }
+                .background(
+                    RoundedRectangle(cornerRadius: isExpanded ? UUSAYTheme.islandOuterRadius : 25, style: .continuous)
+                        .fill(scheme == .dark ? Color(white: 0.08).opacity(0.28) : Color.white.opacity(0.22))
+                )
+                .uusayGlassRect(cornerRadius: isExpanded ? UUSAYTheme.islandOuterRadius : 25, interactive: false)
+                .glassEffectID("composer-shell", in: glassNS)
+                // Shorter, cleaner resting capsule that smoothly widens when focused/expanded!
+                .padding(.horizontal, isExpanded ? 12 : 34)
             }
         }
-        .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 6)
-        .animation(.spring(response: 0.36, dampingFraction: 0.84), value: isExpanded)
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: store.voice.isRecording)
-        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: showPlusPopover)
-        .onChange(of: isInputFocused) { _, focused in
-            if !focused && showPlusPopover {
-                showPlusPopover = false
-            }
-        }
+        .animation(.spring(response: 0.34, dampingFraction: 0.85), value: isExpanded)
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: isPlusExpanded)
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: store.voice.isRecording)
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: store.chat.isEditing)
         .onChange(of: photoItems) { _, newItems in
             guard !newItems.isEmpty else { return }
             Task { await loadPhotos(newItems) }
         }
         .photosPicker(isPresented: $showInlinePhotosPicker, selection: $photoItems, maxSelectionCount: 10, matching: .images)
-        .sheet(isPresented: $showPlusSheet) {
-            plusBottomSheet
-                .presentationDetents([.fraction(0.46), .medium])
-                .presentationDragIndicator(.visible)
-        }
         .fullScreenCover(isPresented: $showCamera) {
             CameraPickerView { data, name in
                 store.chat.attachments.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
@@ -129,205 +197,340 @@ public struct ComposerIslandView: View {
         }
     }
 
-    // MARK: - Collapsed Single-Line Liquid Glass Capsule
+    // MARK: - Edit Banner (Doubao Ref Photo 1)
 
-    private var collapsedCapsule: some View {
+    private var editBanner: some View {
         HStack(spacing: 8) {
+            Capsule()
+                .fill(store.prefs.accentTheme.color)
+                .frame(width: 3, height: 14)
+            Text("修改消息")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
             Button {
-                triggerPlusMenu()
+                HapticsEngine.button(store.prefs, style: .light)
+                store.chat.cancelEditing()
+                isInputFocused = false
             } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(UUSAYTheme.subtleFill(scheme)))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("添加附件或快捷功能")
-
-            Button {
-                HapticsEngine.button(store.prefs, style: .soft)
-                isInputFocused = true
-            } label: {
-                HStack {
-                    Text(store.chat.isStreaming ? "输入以补充或纠偏..." : "发消息或按住说话")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if store.chat.isStreaming {
-                stopOrbButton
-            } else {
-                Button {
-                    Task { await startVoice() }
-                } label: {
-                    Image(systemName: "mic")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("语音输入")
-            }
+            .accessibilityLabel("取消修改")
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .uusayGlassCapsule(interactive: true)
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 2)
     }
 
-    // MARK: - Expanded Concentric Dual-Row Liquid Glass Island
+    // MARK: - Integrated Expanding `+` Tray (Zero Detached Sheet!)
 
-    private func expandedIsland(text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if !store.chat.attachments.isEmpty {
-                attachmentStrip
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+    private var integratedPlusTray: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                trayTile("照片", symbol: "photo.on.rectangle") {
+                    isPlusExpanded = false
+                    showInlinePhotosPicker = true
+                }
+                trayTile("拍照", symbol: "camera") {
+                    isPlusExpanded = false
+                    isInputFocused = false
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        showCamera = true
+                    } else {
+                        store.showToast("当前设备不支持相机", isError: true)
+                    }
+                }
+                trayTile("文件", symbol: "paperclip") {
+                    isPlusExpanded = false
+                    showFileImporter = true
+                }
             }
 
-            TextField(
-                store.chat.isStreaming ? "补充指令，实时纠偏..." : "给 UUSAY 下达目标或提问",
-                text: text,
-                axis: .vertical
-            )
-            .lineLimit(1...6)
-            .font(.system(size: 16 * store.prefs.textScale))
-            .focused($isInputFocused)
-            .padding(.horizontal, 12)
-            .padding(.top, store.chat.attachments.isEmpty ? 10 : 4)
-            .padding(.bottom, 2)
-
-            HStack(spacing: 8) {
-                Button {
-                    triggerPlusMenu()
-                } label: {
-                    Image(systemName: showPlusPopover ? "xmark" : "plus")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .rotationEffect(.degrees(showPlusPopover ? 90 : 0))
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(Color.primary.opacity(0.06)))
-                }
-                .buttonStyle(.plain)
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityLabel("添加附件或快捷功能")
-
-                // Compact 3-tier Permission Shield Menu (native Liquid Glass dropdown)
-                Menu {
-                    ForEach(AutonomyMode.allCases) { mode in
-                        Button {
-                            Task { await store.setAutonomyMode(mode) }
-                        } label: {
-                            Label(
-                                "\(mode.title) — \(mode.subtitle)",
-                                systemImage: store.autonomyMode == mode ? "checkmark" : mode.symbolName
-                            )
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    trayPill("扫描文档", symbol: "doc.viewfinder") {
+                        isPlusExpanded = false
+                        isInputFocused = false
+                        if VNDocumentCameraViewController.isSupported {
+                            showScanner = true
+                        } else {
+                            store.showToast("当前设备不支持文档扫描", isError: true)
                         }
                     }
-                    Divider()
-                    Toggle(isOn: Binding(
-                        get: { store.prefs.teamCollaborationEnabled },
-                        set: { store.prefs.teamCollaborationEnabled = $0 }
-                    )) {
-                        Label("多代理协作模式", systemImage: "person.2")
+                    trayPill("主机文件", symbol: "doc.badge.gearshape") {
+                        isPlusExpanded = false
+                        showHostFilePicker = true
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: store.rootTakeoverActive ? "flame.fill" : store.autonomyMode.symbolName)
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(store.rootTakeoverActive ? "接管" : store.autonomyMode.shortTitle)
-                            .font(.caption.weight(.semibold))
+                    trayPill("一键体检", symbol: "waveform.path.ecg") {
+                        isPlusExpanded = false
+                        store.chat.inputText = "请检查当前主机 5 个核心服务、内存占用与安全校验状态，给我简明结论。"
+                        Task { await store.chat.send(store: store) }
                     }
-                    .foregroundStyle(permColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(Capsule().fill(permColor.opacity(0.12)))
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel("切换权限模式")
-
-                if store.prefs.teamCollaborationEnabled {
-                    Text("协作")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(store.prefs.accentTheme.color)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(store.prefs.accentTheme.color.opacity(0.12)))
-                }
-
-                Spacer()
-
-                Button {
-                    Task { await startVoice() }
-                } label: {
-                    Image(systemName: "mic")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 40, height: 40)
-                }
-                .buttonStyle(.plain)
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityLabel("语音输入")
-
-                if store.chat.isStreaming && text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    stopOrbButton
-                } else {
-                    sendOrbButton(enabled: !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.chat.attachments.isEmpty)
+                    Button {
+                        HapticsEngine.button(store.prefs, style: .soft)
+                        store.prefs.teamCollaborationEnabled.toggle()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: store.prefs.teamCollaborationEnabled ? "checkmark.circle.fill" : "person.2")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("协作模式")
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(store.prefs.teamCollaborationEnabled ? Color.white : Color.primary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(
+                            Capsule().fill(store.prefs.teamCollaborationEnabled ? store.prefs.accentTheme.color : UUSAYTheme.subtleFill(scheme))
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 2)
+
+            Rectangle()
+                .fill(UUSAYTheme.hairline(scheme))
+                .frame(height: 0.6)
         }
-        .padding(UUSAYTheme.islandPadding)
-        .uusayGlassRect(cornerRadius: UUSAYTheme.islandOuterRadius, interactive: false)
+        .padding(.horizontal, 10)
+        .padding(.top, 10)
+    }
+
+    private func trayTile(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 19, weight: .medium))
+                Text(title)
+                    .font(.caption.weight(.medium))
+            }
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 66)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(UUSAYTheme.subtleFill(scheme))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func trayPill(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .medium))
+                Text(title)
+                    .font(.caption.weight(.medium))
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Expanded Bottom Toolbar Row
+
+    private var expandedToolbarRow: some View {
+        HStack(spacing: 6) {
+            Button {
+                togglePlus()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .rotationEffect(.degrees(isPlusExpanded ? 45 : 0))
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(UUSAYTheme.subtleFill(scheme)))
+            }
+            .buttonStyle(.plain)
+            .frame(minWidth: 40, minHeight: 40)
+            .accessibilityLabel(isPlusExpanded ? "收起功能面板" : "展开附件与快捷功能")
+
+            // Compact 3-tier Permission Shield Menu (native iOS 26 Liquid Glass dropdown)
+            Menu {
+                ForEach(AutonomyMode.allCases) { mode in
+                    Button {
+                        Task { await store.setAutonomyMode(mode) }
+                    } label: {
+                        Label(
+                            "\(mode.title) — \(mode.subtitle)",
+                            systemImage: store.autonomyMode == mode ? "checkmark" : mode.symbolName
+                        )
+                    }
+                }
+                Divider()
+                Toggle(isOn: Binding(
+                    get: { store.prefs.teamCollaborationEnabled },
+                    set: { store.prefs.teamCollaborationEnabled = $0 }
+                )) {
+                    Label("多代理协作模式", systemImage: "person.2")
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: store.rootTakeoverActive ? "flame.fill" : store.autonomyMode.symbolName)
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(store.rootTakeoverActive ? "接管" : store.autonomyMode.shortTitle)
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(permColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(permColor.opacity(0.12)))
+                .frame(minHeight: 36)
+                .contentShape(Capsule())
+            }
+            .accessibilityLabel("切换权限模式")
+
+            if store.prefs.teamCollaborationEnabled {
+                Text("协作")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(store.prefs.accentTheme.color)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(store.prefs.accentTheme.color.opacity(0.12)))
+            }
+
+            Spacer(minLength: 4)
+
+            if !store.chat.isEditing {
+                micControlButton(compact: false)
+            }
+
+            if store.chat.isEditing {
+                confirmEditOrbButton
+            } else if store.chat.isStreaming && !canSend {
+                stopOrbButton(compact: false)
+            } else {
+                sendOrbButton(enabled: canSend)
+            }
+        }
+    }
+
+    // MARK: - Action Orbs & Dual-Mode Mic (Tap OR Press-and-Hold + Slide-Up Cancel)
+
+    private func micControlButton(compact: Bool) -> some View {
+        Image(systemName: "mic")
+            .font(.system(size: compact ? 17 : 16, weight: .medium))
+            .foregroundStyle(compact ? .primary : .secondary)
+            .frame(width: compact ? 40 : 36, height: compact ? 40 : 36)
+            .contentShape(Circle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { val in
+                        if holdDetectTask == nil && !didTriggerHold {
+                            holdDetectTask = Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(260))
+                                guard !Task.isCancelled else { return }
+                                didTriggerHold = true
+                                isPlusExpanded = false
+                                isInputFocused = false
+                                HapticsEngine.voice(store.prefs)
+                                let ok = await store.voice.start(localeIdentifier: store.prefs.voiceLocale, holdMode: true)
+                                if !ok, let err = store.voice.errorMessage {
+                                    store.showToast(err, isError: true)
+                                }
+                            }
+                        }
+                        if store.voice.isRecording && store.voice.isHoldMode {
+                            let canceling = val.translation.height < -52
+                            if canceling != store.voice.isCancelingHold {
+                                store.voice.isCancelingHold = canceling
+                                HapticsEngine.button(store.prefs, style: .light)
+                            }
+                        }
+                    }
+                    .onEnded { _ in
+                        holdDetectTask?.cancel()
+                        holdDetectTask = nil
+                        if didTriggerHold {
+                            didTriggerHold = false
+                            if store.voice.isRecording {
+                                if store.voice.isCancelingHold {
+                                    store.voice.cancel()
+                                    store.showToast("已取消语音")
+                                } else {
+                                    finishVoice(forceAutoSend: true)
+                                }
+                            }
+                        } else {
+                            // Short tap -> hands-free live dictation
+                            Task { await startTapVoice() }
+                        }
+                    }
+            )
+            .accessibilityLabel("轻点听写或按住说话")
     }
 
     private func sendOrbButton(enabled: Bool) -> some View {
         Button {
-            let dismissAfter = store.prefs.dismissKeyboardOnSend
-            if dismissAfter { isInputFocused = false }
+            isPlusExpanded = false
+            if store.prefs.dismissKeyboardOnSend { isInputFocused = false }
             Task { await store.chat.send(store: store) }
         } label: {
             Image(systemName: store.chat.isStreaming ? "arrow.turn.up.right" : "arrow.up")
-                .font(.system(size: 16, weight: .bold))
+                .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(enabled ? Color.white : Color.secondary)
-                .frame(width: 36, height: 36)
+                .frame(width: 34, height: 34)
                 .background(
-                    Circle().fill(enabled ? store.prefs.accentTheme.color : Color.primary.opacity(0.08))
+                    Circle().fill(enabled ? store.prefs.accentTheme.color : UUSAYTheme.subtleFill(scheme))
                 )
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .frame(minWidth: 44, minHeight: 44)
+        .frame(minWidth: 40, minHeight: 40)
         .accessibilityLabel(store.chat.isStreaming ? "发送补充指令" : "发送消息")
     }
 
-    private var stopOrbButton: some View {
+    private var confirmEditOrbButton: some View {
+        let enabled = !store.chat.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return Button {
+            isInputFocused = false
+            Task { await store.chat.commitEditAndRegenerate(store: store) }
+        } label: {
+            Image(systemName: "checkmark")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(enabled ? Color.white : Color.secondary)
+                .frame(width: 34, height: 34)
+                .background(
+                    Circle().fill(enabled ? store.prefs.accentTheme.color : UUSAYTheme.subtleFill(scheme))
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .frame(minWidth: 40, minHeight: 40)
+        .accessibilityLabel("确认修改并重新生成")
+    }
+
+    private func stopOrbButton(compact: Bool) -> some View {
         Button {
             HapticsEngine.warning(store.prefs)
             store.chat.stopStreaming(api: store.api)
             store.showToast("已停止生成")
         } label: {
             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(Color.white)
-                .frame(width: 12, height: 12)
-                .frame(width: 36, height: 36)
+                .fill(scheme == .dark ? Color.black : Color.white)
+                .frame(width: 11, height: 11)
+                .frame(width: 34, height: 34)
                 .background(Circle().fill(Color.primary))
         }
         .buttonStyle(.plain)
-        .frame(minWidth: 44, minHeight: 44)
+        .frame(minWidth: compact ? 40 : 40, minHeight: 40)
         .accessibilityLabel("停止生成")
     }
 
-    // MARK: - Voice Recording Bar
+    // MARK: - Voice Recording Bar (Tap Dictation OR Hold-to-Speak)
 
     private var voiceRecordingBar: some View {
-        HStack(spacing: 12) {
+        let canceling = store.voice.isCancelingHold
+        let barColor: Color = canceling ? .red : store.prefs.accentTheme.color
+        return HStack(spacing: 12) {
             Button {
                 HapticsEngine.voice(store.prefs)
                 store.voice.cancel()
@@ -335,55 +538,52 @@ public struct ComposerIslandView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.primary)
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(Color.primary.opacity(0.08)))
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(UUSAYTheme.subtleFill(scheme)))
             }
             .buttonStyle(.plain)
-            .frame(minWidth: 44, minHeight: 44)
+            .frame(minWidth: 42, minHeight: 42)
             .accessibilityLabel("取消语音")
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 3) {
                     ForEach(Array(store.voice.audioLevels.enumerated()), id: \.offset) { _, lvl in
                         Capsule()
-                            .fill(store.prefs.accentTheme.color)
-                            .frame(width: 3, height: max(5, CGFloat(lvl) * 24))
+                            .fill(barColor)
+                            .frame(width: 3, height: max(5, CGFloat(lvl) * 22))
                             .animation(.easeOut(duration: 0.10), value: lvl)
                     }
                     Spacer()
                 }
-                Text(store.voice.transcript.isEmpty ? "正在聆听..." : store.voice.transcript)
-                    .font(.caption)
-                    .foregroundStyle(store.voice.transcript.isEmpty ? .secondary : .primary)
-                    .lineLimit(1)
+                Text(
+                    canceling
+                        ? "松开手指，取消发送"
+                        : (store.voice.transcript.isEmpty
+                            ? (store.voice.isHoldMode ? "松开发送，上滑取消..." : "正在聆听...")
+                            : store.voice.transcript)
+                )
+                .font(.caption)
+                .foregroundStyle(canceling ? .red : (store.voice.transcript.isEmpty ? .secondary : .primary))
+                .lineLimit(1)
             }
 
             Button {
                 HapticsEngine.voice(store.prefs)
-                let text = store.voice.stop()
-                if !text.isEmpty {
-                    let cur = store.chat.inputText
-                    store.chat.inputText = cur.isEmpty ? text : "\(cur) \(text)"
-                    if store.prefs.voiceAutoSend {
-                        Task { await store.chat.send(store: store) }
-                    } else {
-                        isInputFocused = true
-                    }
-                }
+                finishVoice(forceAutoSend: false)
             } label: {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(store.prefs.accentTheme.color))
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(barColor))
             }
             .buttonStyle(.plain)
-            .frame(minWidth: 44, minHeight: 44)
+            .frame(minWidth: 42, minHeight: 42)
             .accessibilityLabel("完成语音输入")
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .uusayGlassCapsule(interactive: false)
+        .uusayGlassCapsule(interactive: false, tint: canceling ? Color.red.opacity(0.28) : nil)
     }
 
     // MARK: - Attachment Preview Strip
@@ -398,7 +598,7 @@ public struct ComposerIslandView: View {
                                 Image(uiImage: uiImg)
                                     .resizable()
                                     .scaledToFill()
-                                    .frame(width: 64, height: 64)
+                                    .frame(width: 62, height: 62)
                                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                                     .onTapGesture {
                                         lightbox = LightboxTarget(data: att.data, name: att.filename)
@@ -406,18 +606,18 @@ public struct ComposerIslandView: View {
                             } else {
                                 VStack(spacing: 4) {
                                     Image(systemName: "doc.text")
-                                        .font(.system(size: 20))
-                                        .foregroundStyle(store.prefs.accentTheme.color)
+                                        .font(.system(size: 19))
+                                        .foregroundStyle(.primary)
                                     Text(att.filename)
                                         .font(.caption2)
                                         .lineLimit(2)
                                         .multilineTextAlignment(.center)
                                 }
                                 .padding(6)
-                                .frame(width: 76, height: 64)
+                                .frame(width: 74, height: 62)
                                 .background(
                                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .fill(Color.primary.opacity(0.06))
+                                        .fill(UUSAYTheme.subtleFill(scheme))
                                 )
                             }
                         }
@@ -441,206 +641,39 @@ public struct ComposerIslandView: View {
                     .padding(.trailing, 4)
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 10)
         }
-    }
-
-    // MARK: - Dual-Mode `+` (Upward Popover when keyboard UP, Bottom Sheet when keyboard DOWN)
-
-    private func triggerPlusMenu() {
-        HapticsEngine.button(store.prefs, style: .light)
-        if isInputFocused {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                showPlusPopover.toggle()
-            }
-        } else {
-            showPlusSheet = true
-        }
-    }
-
-    private var plusPopoverMenu: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            popoverRow("拍照", symbol: "camera") {
-                showPlusPopover = false
-                isInputFocused = false
-                if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                    showCamera = true
-                } else {
-                    store.showToast("当前设备不支持相机", isError: true)
-                }
-            }
-            popoverRow("照片", symbol: "photo.on.rectangle") {
-                showPlusPopover = false
-                showInlinePhotosPicker = true
-            }
-            popoverRow("文件", symbol: "paperclip") {
-                showPlusPopover = false
-                showFileImporter = true
-            }
-            Divider().padding(.vertical, 4).opacity(0.5)
-            popoverRow("引用主机文件", symbol: "doc.badge.gearshape") {
-                showPlusPopover = false
-                showHostFilePicker = true
-            }
-            popoverRow("主机一键体检", symbol: "waveform.path.ecg") {
-                showPlusPopover = false
-                store.chat.inputText = "请检查当前主机 5 个核心服务、内存占用与安全校验状态，给我简明结论。"
-                Task { await store.chat.send(store: store) }
-            }
-        }
-        .padding(8)
-        .frame(width: 210)
-        .uusayGlassRect(cornerRadius: 22, interactive: false)
-        .shadow(color: .black.opacity(0.14), radius: 22, y: 8)
-    }
-
-    private func popoverRow(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: symbol)
-                    .font(.system(size: 16, weight: .medium))
-                    .frame(width: 22)
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-            }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(minHeight: 42)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var plusBottomSheet: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                // 3 primary glass action tiles
-                HStack(spacing: 12) {
-                    sheetTile("照片", symbol: "photo.on.rectangle") {
-                        showPlusSheet = false
-                        showInlinePhotosPicker = true
-                    }
-                    sheetTile("拍照", symbol: "camera") {
-                        showPlusSheet = false
-                        if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                            showCamera = true
-                        } else {
-                            store.showToast("当前设备不支持相机", isError: true)
-                        }
-                    }
-                    sheetTile("文件", symbol: "paperclip") {
-                        showPlusSheet = false
-                        showFileImporter = true
-                    }
-                }
-                .padding(.top, 20)
-
-                VStack(spacing: 4) {
-                    sheetListRow("扫描文档", subtitle: "自动切边增强纸质或屏幕内容", symbol: "doc.viewfinder") {
-                        showPlusSheet = false
-                        if VNDocumentCameraViewController.isSupported {
-                            showScanner = true
-                        } else {
-                            store.showToast("当前设备不支持文档扫描", isError: true)
-                        }
-                    }
-                    sheetListRow("引用主机文件", subtitle: "把服务器上的代码或日志放进对话", symbol: "doc.badge.gearshape") {
-                        showPlusSheet = false
-                        showHostFilePicker = true
-                    }
-                    sheetListRow("主机一键体检", subtitle: "检查负载、内存、服务与安全门禁", symbol: "waveform.path.ecg") {
-                        showPlusSheet = false
-                        store.chat.inputText = "请检查当前主机 5 个核心服务、内存占用与安全校验状态，给我简明结论。"
-                        Task { await store.chat.send(store: store) }
-                    }
-                    sheetListRow("打开操控台", subtitle: "直接执行命令管理服务器", symbol: "apple.terminal") {
-                        showPlusSheet = false
-                        store.push(.terminal)
-                    }
-                    Toggle(isOn: Binding(
-                        get: { store.prefs.teamCollaborationEnabled },
-                        set: { store.prefs.teamCollaborationEnabled = $0 }
-                    )) {
-                        HStack(spacing: 14) {
-                            Image(systemName: "person.2")
-                                .font(.system(size: 18))
-                                .frame(width: 26)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("多代理协作")
-                                    .font(.body.weight(.medium))
-                                Text("规划与执行分工协作处理复杂任务")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .tint(store.prefs.accentTheme.color)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 10)
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 24)
-        }
-    }
-
-    private func sheetTile(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.system(size: 22, weight: .medium))
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-            }
-            .foregroundStyle(.primary)
-            .frame(maxWidth: .infinity)
-            .frame(height: 92)
-            .background(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color.primary.opacity(0.06))
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func sheetListRow(_ title: String, subtitle: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: symbol)
-                    .font(.system(size: 18))
-                    .foregroundStyle(.primary)
-                    .frame(width: 26)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.primary)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 10)
-            .frame(minHeight: 52)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Helpers
 
-    private func startVoice() async {
-        HapticsEngine.voice(store.prefs)
+    private func togglePlus() {
+        HapticsEngine.button(store.prefs, style: .light)
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+            isPlusExpanded.toggle()
+        }
+    }
+
+    private func startTapVoice() async {
+        isPlusExpanded = false
         isInputFocused = false
-        let ok = await store.voice.start(localeIdentifier: store.prefs.voiceLocale)
+        HapticsEngine.voice(store.prefs)
+        let ok = await store.voice.start(localeIdentifier: store.prefs.voiceLocale, holdMode: false)
         if !ok, let err = store.voice.errorMessage {
             store.showToast(err, isError: true)
+        }
+    }
+
+    private func finishVoice(forceAutoSend: Bool) {
+        let text = store.voice.stop()
+        if !text.isEmpty {
+            let cur = store.chat.inputText
+            store.chat.inputText = cur.isEmpty ? text : "\(cur) \(text)"
+            if forceAutoSend || store.prefs.voiceAutoSend {
+                Task { await store.chat.send(store: store) }
+            } else {
+                isInputFocused = true
+            }
         }
     }
 
@@ -666,48 +699,46 @@ private struct HostFileQuickAttachSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if currentPath != "/" {
-                    Button {
-                        let parent = (currentPath as NSString).deletingLastPathComponent
-                        Task { await load(parent.isEmpty ? "/" : parent) }
-                    } label: {
-                        Label("返回上级", systemImage: "arrow.up.left")
-                    }
-                }
-                if loading {
-                    ProgressView().frame(maxWidth: .infinity)
-                } else {
-                    ForEach(entries) { ent in
+            UUSAYUnifiedPage(title: (currentPath as NSString).lastPathComponent.isEmpty ? "/" : (currentPath as NSString).lastPathComponent, leadingMode: .close) {
+                UUSAYCardGroup {
+                    if currentPath != "/" {
                         Button {
-                            if ent.isDir {
-                                Task { await load(ent.path) }
-                            } else {
-                                onPick(ent.path)
-                                dismiss()
-                            }
+                            let parent = (currentPath as NSString).deletingLastPathComponent
+                            Task { await load(parent.isEmpty ? "/" : parent) }
                         } label: {
-                            HStack {
-                                Image(systemName: ent.isDir ? "folder.fill" : "doc.text")
-                                    .foregroundStyle(ent.isDir ? Color.blue : Color.secondary)
-                                Text(ent.name)
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                if !ent.isDir {
-                                    Text(ByteFormatter.format(ent.size))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                            UUSAYRowContent(icon: "arrow.up.left", title: "返回上级")
+                        }
+                        .buttonStyle(.plain)
+                        UUSAYCardDivider(leadingInset: 54)
+                    }
+
+                    if loading {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                    } else {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { idx, ent in
+                            Button {
+                                if ent.isDir {
+                                    Task { await load(ent.path) }
+                                } else {
+                                    onPick(ent.path)
+                                    dismiss()
                                 }
+                            } label: {
+                                UUSAYRowContent(
+                                    icon: ent.isDir ? "folder" : "doc.text",
+                                    title: ent.name,
+                                    value: ent.isDir ? nil : ByteFormatter.format(ent.size),
+                                    showsChevron: ent.isDir
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            if idx < entries.count - 1 {
+                                UUSAYCardDivider(leadingInset: 54)
                             }
                         }
                     }
-                }
-            }
-            .navigationTitle(currentPath)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
                 }
             }
             .task { await load(currentPath) }

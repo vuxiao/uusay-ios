@@ -9,25 +9,26 @@ public struct OutboxView: View {
     private var history: [OutboxItemDTO] { store.outboxItems.filter { !$0.isPending } }
 
     public var body: some View {
-        List {
+        UUSAYUnifiedPage(
+            title: "待办确认",
+            leadingMode: .back,
+            onRefresh: { await store.refreshOutboxOnly() }
+        ) {
             if pending.isEmpty && history.isEmpty {
                 ContentUnavailableView("暂无待办确认", systemImage: "checkmark.shield", description: Text("助手发起高危修改前，会在这里等待你亲自确认。"))
+                    .padding(.top, 60)
             }
 
             if !pending.isEmpty {
-                Section("等待确认（\(pending.count)）") {
-                    ForEach(pending) { item in
-                        InlineApprovalCardView(item: item)
-                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    }
+                UUSAYSectionLabel("等待确认（\(pending.count)）")
+                ForEach(pending) { item in
+                    InlineApprovalCardView(item: item)
                 }
             }
 
             if !history.isEmpty {
-                Section("处理记录") {
-                    ForEach(history) { item in
+                UUSAYCardGroup("处理记录") {
+                    ForEach(Array(history.enumerated()), id: \.element.id) { idx, item in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text(item.reason.isEmpty ? ChatViewModel.friendlyToolName(item.tool) : item.reason)
@@ -45,15 +46,15 @@ public struct OutboxView: View {
                                 .foregroundStyle(.orange)
                             }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        if idx < history.count - 1 {
+                            UUSAYCardDivider()
+                        }
                     }
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle("待办确认")
-        .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await store.refreshOutboxOnly() }
         .task { await store.refreshOutboxOnly() }
     }
 

@@ -14,76 +14,92 @@ public struct ConnectServerView: View {
 
     public var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    VStack(spacing: 12) {
-                        UUSAYPrismMark(size: 64, accent: store.prefs.accentTheme.color)
-                        Text("连接你的主机")
-                            .font(.title3.weight(.semibold))
-                        Text("地址和口令仅加密保存在这台 iPhone 的钥匙串里，不会上传到任何第三方。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .listRowBackground(Color.clear)
+            UUSAYUnifiedPage(
+                title: "连接节点",
+                leadingMode: store.isConnected ? .close : .none
+            ) {
+                VStack(spacing: 12) {
+                    UUSAYPrismMark(size: 64, accent: store.prefs.accentTheme.color)
+                    Text("连接你的主机")
+                        .font(.title3.weight(.semibold))
+                    Text("地址和口令仅加密保存在这台 iPhone 的钥匙串里，不会上传到任何第三方。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
 
-                Section("服务器信息") {
+                UUSAYCardGroup("服务器信息") {
                     TextField("备注名称（如 uusay-001）", text: $name)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 50)
+                    UUSAYCardDivider()
                     TextField("https://你的域名/专属路径", text: $baseURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                         .textContentType(.URL)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 50)
+                    UUSAYCardDivider()
                     SecureField("管理口令", text: $token)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 50)
                 }
 
                 if let errorText {
-                    Section {
-                        Label(errorText, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
+                    UUSAYCardGroup {
+                        HStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text(errorText)
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                            Spacer()
+                        }
+                        .padding(16)
                     }
                 }
 
-                Section {
-                    Button {
-                        Task { await connectNow() }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isConnecting {
-                                ProgressView()
-                                    .padding(.trailing, 6)
-                                Text("正在验证...")
-                            } else {
-                                Text("验证并连接")
-                                    .fontWeight(.semibold)
-                            }
-                            Spacer()
+                Button {
+                    Task { await connectNow() }
+                } label: {
+                    HStack {
+                        Spacer()
+                        if isConnecting {
+                            ProgressView()
+                                .tint(.white)
+                                .padding(.trailing, 6)
+                            Text("正在验证...")
+                                .fontWeight(.semibold)
+                        } else {
+                            Text("验证并连接")
+                                .fontWeight(.semibold)
                         }
-                        .frame(minHeight: 32)
+                        Spacer()
                     }
-                    .disabled(isConnecting || baseURL.trimmingCharacters(in: .whitespaces).isEmpty || token.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .foregroundStyle(.white)
+                    .frame(height: 52)
+                    .background(
+                        Capsule()
+                            .fill(isDisabled ? Color.primary.opacity(0.25) : store.prefs.accentTheme.color)
+                    )
                 }
-            }
-            .navigationTitle("连接节点")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if store.isConnected {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { dismiss() }
-                    }
-                }
+                .buttonStyle(.plain)
+                .disabled(isDisabled)
             }
             .interactiveDismissDisabled(!store.isConnected)
         }
+    }
+
+    private var isDisabled: Bool {
+        isConnecting || baseURL.trimmingCharacters(in: .whitespaces).isEmpty || token.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     private func connectNow() async {

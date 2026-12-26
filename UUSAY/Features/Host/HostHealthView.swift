@@ -6,61 +6,97 @@ public struct HostHealthView: View {
     @State private var verifyOk: Bool?
     @State private var isVerifying = false
 
-    public init() {}
+    public var isWorkspaceRoot: Bool
+
+    public init(isWorkspaceRoot: Bool = false) {
+        self.isWorkspaceRoot = isWorkspaceRoot
+    }
 
     public var body: some View {
-        List {
+        UUSAYUnifiedPage(
+            title: "主机状态",
+            leadingMode: isWorkspaceRoot ? .sidebar : .back,
+            onRefresh: { await store.refreshAll() }
+        ) {
             if let status = store.status {
-                Section("核心运行指标") {
-                    metricRow("主机节点", value: store.activeNode?.name ?? "uusay-001")
-                    metricRow("运行时间", value: ByteFormatter.formatUptime(status.uptimeSecs))
-                    metricRow("核心内存合计", value: String(format: "%.1f MiB", status.totalDaemonRssMib))
-                    metricRow("当前权限档位", value: status.parsedAutonomyMode.title)
-                    metricRow("审计账本记录", value: "\(status.ledgerEntries) 条 · \(status.ledgerChainValid ? "完整" : "异常")")
+                UUSAYCardGroup("核心运行指标") {
+                    UUSAYRowContent(title: "主机节点", value: store.activeNode?.name ?? "uusay-001")
+                    UUSAYCardDivider()
+                    UUSAYRowContent(title: "运行时间", value: ByteFormatter.formatUptime(status.uptimeSecs))
+                    UUSAYCardDivider()
+                    UUSAYRowContent(title: "核心内存合计", value: String(format: "%.1f MiB", status.totalDaemonRssMib))
+                    UUSAYCardDivider()
+                    UUSAYRowContent(title: "当前权限档位", value: status.parsedAutonomyMode.title)
+                    UUSAYCardDivider()
+                    UUSAYRowContent(title: "审计账本记录", value: "\(status.ledgerEntries) 条 · \(status.ledgerChainValid ? "完整" : "异常")")
+
                     if status.rootTakeover.active {
+                        UUSAYCardDivider()
                         HStack {
                             Label("最高权限调试接管已开启", systemImage: "flame.fill")
+                                .font(.subheadline.weight(.medium))
                                 .foregroundStyle(.orange)
                             Spacer()
                             Button("关闭") {
                                 Task { await disableRootTakeover() }
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.red)
                         }
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 50)
                     }
                 }
 
-                Section("五个核心服务（\(status.processes.aliveCount)/5）") {
-                    ForEach(status.processes.items, id: \.1) { zh, _, up in
+                UUSAYCardGroup("五个核心服务（\(status.processes.aliveCount)/5）") {
+                    let items = status.processes.items
+                    ForEach(Array(items.enumerated()), id: \.element.1) { idx, item in
                         HStack {
-                            Text(zh)
+                            Text(item.0).font(.body)
                             Spacer()
                             HStack(spacing: 6) {
                                 Circle()
-                                    .fill(up ? Color.green : Color.red)
-                                    .frame(width: 8, height: 8)
-                                Text(up ? "运行中" : "已停止")
+                                    .fill(item.2 ? Color.green : Color.red)
+                                    .frame(width: 7, height: 7)
+                                Text(item.2 ? "运行中" : "已停止")
                                     .font(.subheadline)
-                                    .foregroundStyle(up ? Color.secondary : Color.red)
+                                    .foregroundStyle(item.2 ? Color.secondary : Color.red)
                             }
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 48)
+                        if idx < items.count - 1 {
+                            UUSAYCardDivider()
                         }
                     }
                 }
 
-                Section("安全校验门禁") {
+                UUSAYCardGroup("安全校验门禁") {
                     Button {
                         Task { await runVerify() }
                     } label: {
-                        HStack {
-                            Label("执行整机健康校验", systemImage: "checkmark.seal")
+                        HStack(spacing: 12) {
+                            Image(systemName: "checkmark.seal")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .frame(width: 24)
+                            Text("执行整机健康校验")
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.primary)
                             Spacer()
-                            if isVerifying { ProgressView().controlSize(.small) }
+                            if isVerifying {
+                                ProgressView().controlSize(.small)
+                            }
                         }
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 50)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .disabled(isVerifying)
 
                     if let verifyOutput {
+                        UUSAYCardDivider()
                         VStack(alignment: .leading, spacing: 6) {
                             Label(verifyOk == true ? "全部校验通过" : "存在异常项", systemImage: verifyOk == true ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                                 .font(.subheadline.weight(.semibold))
@@ -70,27 +106,17 @@ public struct HostHealthView: View {
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
                         }
-                        .padding(.vertical, 4)
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             } else {
                 ProgressView("正在读取主机状态...")
                     .frame(maxWidth: .infinity)
+                    .padding(.top, 80)
             }
         }
-        .navigationTitle("主机状态")
-        .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await store.refreshAll() }
         .task { await store.refreshAll() }
-    }
-
-    private func metricRow(_ label: String, value: String) -> some View {
-        HStack {
-            Text(label)
-            Spacer()
-            Text(value)
-                .foregroundStyle(.secondary)
-        }
     }
 
     private func runVerify() async {

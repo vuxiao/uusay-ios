@@ -4,31 +4,25 @@ public struct CommandSidebarView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
 
-    @State private var searchText = ""
     @State private var renameTarget: SessionSummary?
     @State private var renameText = ""
 
     public init() {}
 
-    private var filteredSessions: [SessionSummary] {
-        let base = store.nonEmptySessions
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return base }
-        return base.filter {
-            store.prefs.displayTitle(for: $0).lowercased().contains(q)
-        }
+    private var allSessions: [SessionSummary] {
+        store.nonEmptySessions
     }
 
     private var runningSessions: [SessionSummary] {
-        filteredSessions.filter { store.runningSessionIDs.contains($0.id) }
+        allSessions.filter { store.runningSessionIDs.contains($0.id) }
     }
 
     private var pinnedSessions: [SessionSummary] {
-        filteredSessions.filter { !store.runningSessionIDs.contains($0.id) && store.prefs.isPinned($0.id) }
+        allSessions.filter { !store.runningSessionIDs.contains($0.id) && store.prefs.isPinned($0.id) }
     }
 
     private var groupedHistory: [(String, [SessionSummary])] {
-        let rest = filteredSessions.filter {
+        let rest = allSessions.filter {
             !store.runningSessionIDs.contains($0.id) && !store.prefs.isPinned($0.id)
         }
         let cal = Calendar.current
@@ -58,163 +52,213 @@ public struct CommandSidebarView: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .bottomLeading) {
+        ZStack(alignment: .bottom) {
             UUSAYTheme.surfaceBackground(scheme)
                 .ignoresSafeArea()
 
-            VStack(alignment: .leading, spacing: 0) {
-                // Header
-                HStack(alignment: .center) {
-                    Text("UUSAY")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(.primary)
-                    Spacer()
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-
-                // Scrollable Bare-Row Tools + Clean Single-Line History (ZERO white card boxes, ZERO permanent X!)
-                List {
-                    Section {
-                        sidebarToolRow("操控台", symbol: "apple.terminal") {
-                            store.push(.terminal)
-                        }
-                        sidebarToolRow("系统文件", symbol: "folder") {
-                            store.push(.files(initialPath: "/root"))
-                        }
-                        sidebarHostRow
-                        if store.pendingOutboxCount > 0 {
-                            Button {
-                                store.push(.outbox)
-                            } label: {
-                                HStack(spacing: 14) {
-                                    Image(systemName: "exclamationmark.shield")
-                                        .font(.system(size: 18, weight: .medium))
-                                        .foregroundStyle(.orange)
-                                        .frame(width: 24)
-                                    Text("待办确认")
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(.orange)
-                                    Spacer()
-                                    Text("\(store.pendingOutboxCount)")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(Capsule().fill(Color.orange))
-                                }
-                                .frame(minHeight: 36)
-                            }
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                        }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    // Compact Workspace Switcher (Strict spatial causality: from sidebar -> back to sidebar!)
+                    workspaceRow(
+                        title: "主对话",
+                        symbol: "bubble.left",
+                        isActive: store.activeTab == .chat && store.chat.sessionId == nil
+                    ) {
+                        store.startNewChat()
                     }
 
-                    if !runningSessions.isEmpty {
-                        Section("运行中") {
-                            ForEach(runningSessions) { s in
-                                sessionRow(s, isRunning: true)
+                    workspaceRow(
+                        title: "操控台",
+                        symbol: "apple.terminal",
+                        isActive: store.activeTab == .terminal
+                    ) {
+                        store.selectTab(.terminal)
+                    }
+
+                    workspaceRow(
+                        title: "系统文件",
+                        symbol: "folder",
+                        isActive: store.activeTab == .files
+                    ) {
+                        store.selectTab(.files)
+                    }
+
+                    workspaceHostRow
+
+                    workspaceRow(
+                        title: "助手档案",
+                        symbol: "slider.horizontal.3",
+                        isActive: store.activeTab == .agentProfile
+                    ) {
+                        store.selectTab(.agentProfile)
+                    }
+
+                    if store.pendingOutboxCount > 0 {
+                        Button {
+                            store.selectTab(.chat)
+                            store.push(.outbox)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "exclamationmark.shield")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(.orange)
+                                    .frame(width: 22)
+                                Text("待办确认")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.orange)
+                                Spacer()
+                                Text("\(store.pendingOutboxCount)")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.orange))
                             }
+                            .padding(.horizontal, 12)
+                            .frame(height: 42)
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Rectangle()
+                        .fill(UUSAYTheme.hairline(scheme))
+                        .frame(height: 0.6)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 10)
+
+                    // Conversation History (compact, clearly highlighted active session + branch icon)
+                    if !runningSessions.isEmpty {
+                        historySectionHeader("运行中")
+                        ForEach(runningSessions) { s in
+                            sessionRow(s, isRunning: true)
                         }
                     }
 
                     if !pinnedSessions.isEmpty {
-                        Section("已置顶") {
-                            ForEach(pinnedSessions) { s in
-                                sessionRow(s, isRunning: false)
-                            }
+                        historySectionHeader("已置顶")
+                        ForEach(pinnedSessions) { s in
+                            sessionRow(s, isRunning: false)
                         }
                     }
 
                     ForEach(groupedHistory, id: \.0) { title, items in
-                        Section(title) {
-                            ForEach(items) { s in
-                                sessionRow(s, isRunning: false)
-                            }
+                        historySectionHeader(title)
+                        ForEach(items) { s in
+                            sessionRow(s, isRunning: false)
                         }
                     }
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .contentMargins(.bottom, 84, for: .scrollContent)
-                .refreshable {
-                    await store.refreshAll()
-                }
-            }
 
-            // Dim scrim for upward node menu
-            if store.showNodePopover {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            store.showNodePopover = false
-                        }
+                    if allSessions.isEmpty {
+                        Text("发出第一条消息后，对话会自动保存在这里。")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 12)
                     }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
+            }
+            .scrollIndicators(.hidden)
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .contentMargins(.top, 108, for: .scrollContent)
+            .contentMargins(.bottom, 96, for: .scrollContent)
+            .refreshable {
+                await store.refreshAll()
             }
 
-            // Bottom Thumb-Zone Liquid Glass Dock: [ Node Avatar (grows UPWARD) | Search Capsule | New Chat ]
-            VStack(alignment: .leading, spacing: 10) {
-                if store.showNodePopover {
-                    nodePopoverCard
-                        .padding(.leading, 14)
-                        .transition(.scale(scale: 0.84, anchor: .bottomLeading).combined(with: .opacity))
-                }
+            // Top Progressive Blur + Header (Brand Mark + Title + Search Orb)
+            VStack {
+                ZStack(alignment: .top) {
+                    ProgressiveEdgeBlur(edge: .top, height: 112)
+                        .ignoresSafeArea(edges: .top)
 
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        // Node avatar / settings button (bottom-left -> opens popover UPWARD!)
+                    HStack(spacing: 10) {
+                        UUSAYPrismMark(size: 26, accent: store.prefs.accentTheme.color)
+                        Text("UUSAY")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.primary)
+                        Spacer()
                         Button {
                             HapticsEngine.button(store.prefs, style: .light)
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                store.showNodePopover.toggle()
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                                store.isSidebarSearchActive = true
                             }
                         } label: {
-                            ZStack(alignment: .bottomTrailing) {
-                                UUSAYPrismMark(size: 36, accent: store.prefs.accentTheme.color)
-                                Circle()
-                                    .fill(store.isOffline ? Color.orange : Color.green)
-                                    .frame(width: 10, height: 10)
-                                    .overlay(Circle().strokeBorder(UUSAYTheme.surfaceBackground(scheme), lineWidth: 1.5))
-                            }
-                            .frame(width: 44, height: 44)
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .frame(width: 40, height: 40)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
+                        .frame(minWidth: 44, minHeight: 44)
                         .uusayGlassCircle(interactive: true)
-                        .accessibilityLabel("节点与设置菜单")
-
-                        // Thumb-reachable Liquid Glass Search Capsule
-                        HStack(spacing: 6) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            TextField("搜索", text: $searchText)
-                                .font(.subheadline)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                            if !searchText.isEmpty {
-                                Button {
-                                    searchText = ""
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 14))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 44)
-                        .uusayGlassCapsule(interactive: false)
-
-                        // New Chat Orb
-                        GlassOrbButton(symbolName: "square.and.pencil", accessibilityLabel: "发起新对话") {
-                            store.startNewChat()
-                        }
+                        .accessibilityLabel("搜索对话与工作区")
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 10)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 56)
+                }
+                Spacer()
+            }
+            .allowsHitTesting(true)
+
+            // Bottom Progressive Blur + Floating Liquid Glass Dock ([ 新建对话 Capsule | Avatar -> Settings Direct ])
+            VStack(spacing: 0) {
+                ZStack(alignment: .bottom) {
+                    ProgressiveEdgeBlur(edge: .bottom, height: 112)
+                        .ignoresSafeArea(edges: .bottom)
+
+                    GlassEffectContainer(spacing: 10) {
+                        HStack(spacing: 10) {
+                            Button {
+                                store.startNewChat()
+                            } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: "square.and.pencil")
+                                        .font(.system(size: 15, weight: .semibold))
+                                    Text("新建对话")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 18)
+                                .frame(height: 44)
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .uusayGlassCapsule(interactive: true, tint: store.prefs.accentTheme.color)
+                            .accessibilityLabel("新建对话")
+
+                            Spacer()
+
+                            // Avatar Orb taps straight into Settings (zero extra popover menu!)
+                            Button {
+                                HapticsEngine.button(store.prefs, style: .light)
+                                store.showSettingsSheet = true
+                            } label: {
+                                ZStack(alignment: .bottomTrailing) {
+                                    UUSAYPrismMark(size: 34, accent: store.prefs.accentTheme.color)
+                                    Circle()
+                                        .fill(store.isOffline ? Color.orange : Color.green)
+                                        .frame(width: 9, height: 9)
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(UUSAYTheme.surfaceBackground(scheme), lineWidth: 1.5)
+                                        )
+                                }
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .uusayGlassCircle(interactive: true)
+                            .accessibilityLabel("打开设置")
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 34)
+                    }
                 }
             }
         }
@@ -237,81 +281,99 @@ public struct CommandSidebarView: View {
         }
     }
 
-    private func sidebarToolRow(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: symbol)
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: 24)
-                Text(title)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                Spacer()
-            }
-            .frame(minHeight: 36)
-        }
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
+    private func historySectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
     }
 
-    private var sidebarHostRow: some View {
-        Button {
-            store.push(.hostHealth)
-        } label: {
-            HStack(spacing: 14) {
-                Image(systemName: "waveform.path.ecg")
-                    .font(.system(size: 18, weight: .medium))
+    private func workspaceRow(title: String, symbol: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: isActive ? .semibold : .medium))
                     .foregroundStyle(.primary)
-                    .frame(width: 24)
-                Text("主机状态")
-                    .font(.body)
+                    .frame(width: 22)
+                Text(title)
+                    .font(.subheadline.weight(isActive ? .semibold : .regular))
                     .foregroundStyle(.primary)
+                    .lineLimit(1)
                 Spacer()
-                let healthy = (store.status?.processes.aliveCount ?? 0) == 5 && !store.isOffline
+                if isActive {
+                    Circle()
+                        .fill(store.prefs.accentTheme.color)
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .background(activeCapsule(isActive))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var workspaceHostRow: some View {
+        let isActive = store.activeTab == .hostHealth
+        let healthy = (store.status?.processes.aliveCount ?? 0) == 5 && !store.isOffline
+        return Button {
+            store.selectTab(.hostHealth)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 16, weight: isActive ? .semibold : .medium))
+                    .foregroundStyle(.primary)
+                    .frame(width: 22)
+                Text("主机状态")
+                    .font(.subheadline.weight(isActive ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer()
                 Circle()
                     .fill(store.isOffline ? Color.orange : (healthy ? Color.green : Color.orange))
                     .frame(width: 7, height: 7)
             }
-            .frame(minHeight: 36)
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .background(activeCapsule(isActive))
+            .contentShape(Capsule())
         }
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
+        .buttonStyle(.plain)
     }
 
     private func sessionRow(_ s: SessionSummary, isRunning: Bool) -> some View {
-        let isActive = store.chat.sessionId == s.id
+        let isActive = store.activeTab == .chat && store.chat.sessionId == s.id
         return Button {
             Task { await store.openSession(s) }
         } label: {
             HStack(spacing: 8) {
+                if s.forkedFrom != nil {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
                 Text(store.prefs.displayTitle(for: s))
-                    .font(.body.weight(isActive ? .semibold : .regular))
-                    .foregroundStyle(isActive ? store.prefs.accentTheme.color : .primary)
+                    .font(.subheadline.weight(isActive ? .semibold : .regular))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
-                Spacer()
+                Spacer(minLength: 6)
                 if isRunning {
                     BreathingDotsView(color: store.prefs.accentTheme.color)
+                } else if isActive {
+                    Circle()
+                        .fill(store.prefs.accentTheme.color)
+                        .frame(width: 6, height: 6)
                 }
             }
-            .padding(.vertical, 3)
-            .padding(.horizontal, isActive ? 10 : 0)
-            .frame(minHeight: 36)
-            .background(
-                isActive ? RoundedRectangle(cornerRadius: 12, style: .continuous).fill(store.prefs.accentTheme.color.opacity(0.10)) : nil
-            )
-            .contentShape(Rectangle())
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .background(activeCapsule(isActive))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button(role: .destructive) {
-                Task { await store.deleteSession(s) }
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-        }
         .contextMenu {
             Button {
                 store.prefs.togglePin(s.id)
@@ -333,92 +395,181 @@ public struct CommandSidebarView: View {
         }
     }
 
-    // Bottom-left upward translucent Liquid Glass node popover (matches Grok pattern + spatial causality!)
-    private var nodePopoverCard: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(store.nodes) { node in
-                Button {
-                    withAnimation { store.showNodePopover = false }
-                    Task { await store.switchNode(node) }
-                } label: {
-                    HStack(spacing: 10) {
-                        UUSAYPrismMark(size: 28, accent: store.prefs.accentTheme.color)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(node.name)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text(node.displayHost)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        if node.id == store.activeNode?.id {
-                            Image(systemName: "checkmark")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(store.prefs.accentTheme.color)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-
-            Divider().padding(.vertical, 4).opacity(0.5)
-
-            nodeMenuRow("设置", symbol: "gearshape") {
-                store.showNodePopover = false
-                store.showSettingsSheet = true
-            }
-            nodeMenuRow("助手档案", symbol: "sparkles.rectangle.stack") {
-                store.showNodePopover = false
-                store.push(.agentProfile)
-            }
-            nodeMenuRow("连接新主机", symbol: "plus.circle") {
-                store.showNodePopover = false
-                store.showConnectSheet = true
-            }
-            Divider().padding(.vertical, 4).opacity(0.5)
-            Button(role: .destructive) {
-                store.showNodePopover = false
-                Task { await store.disconnectActiveNode() }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "rectangle.portrait.and.arrow.right")
-                        .frame(width: 20)
-                    Text("断开当前主机")
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                }
-                .foregroundStyle(.red)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-            }
-            .buttonStyle(.plain)
+    @ViewBuilder
+    private func activeCapsule(_ isActive: Bool) -> some View {
+        if isActive {
+            Capsule()
+                .fill(UUSAYTheme.subtleFill(scheme))
+                .overlay(
+                    Capsule()
+                        .strokeBorder(UUSAYTheme.cardStroke(scheme), lineWidth: 0.75)
+                )
         }
-        .padding(8)
-        .frame(width: 248)
-        .uusayGlassRect(cornerRadius: 24, interactive: false)
-        .shadow(color: .black.opacity(0.14), radius: 22, y: 10)
+    }
+}
+
+// MARK: - Full-Width Liquid Glass Search Overlay (ChatGPT Ref Photo 9)
+
+public struct SidebarSearchOverlay: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+
+    @State private var query = ""
+    @FocusState private var isSearchFocused: Bool
+
+    public init() {}
+
+    private var trimmed: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private func nodeMenuRow(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.system(size: 16))
-                    .frame(width: 20)
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-            }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .contentShape(Rectangle())
+    private var matchedWorkspaces: [(String, String, WorkspaceTab)] {
+        let all: [(String, String, WorkspaceTab)] = [
+            ("主对话", "bubble.left", .chat),
+            ("操控台", "apple.terminal", .terminal),
+            ("系统文件", "folder", .files),
+            ("主机状态", "waveform.path.ecg", .hostHealth),
+            ("助手档案", "slider.horizontal.3", .agentProfile),
+        ]
+        guard !trimmed.isEmpty else { return [] }
+        return all.filter { $0.0.lowercased().contains(trimmed) }
+    }
+
+    private var matchedSessions: [SessionSummary] {
+        guard !trimmed.isEmpty else { return [] }
+        return store.nonEmptySessions.filter {
+            store.prefs.displayTitle(for: $0).lowercased().contains(trimmed)
         }
-        .buttonStyle(.plain)
+    }
+
+    public var body: some View {
+        ZStack(alignment: .bottom) {
+            UUSAYTheme.surfaceBackground(scheme)
+                .ignoresSafeArea()
+
+            if trimmed.isEmpty {
+                VStack(spacing: 12) {
+                    Spacer()
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 32, weight: .regular))
+                        .foregroundStyle(.secondary)
+                    Text("搜索对话与工作区")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                }
+                .padding(.bottom, 88)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !matchedWorkspaces.isEmpty {
+                            UUSAYSectionLabel("工作区")
+                            UUSAYCardGroup {
+                                ForEach(Array(matchedWorkspaces.enumerated()), id: \.element.0) { idx, item in
+                                    Button {
+                                        if item.2 == .chat {
+                                            store.startNewChat()
+                                        } else {
+                                            store.selectTab(item.2)
+                                        }
+                                    } label: {
+                                        UUSAYRowContent(icon: item.1, title: item.0, showsChevron: true)
+                                    }
+                                    .buttonStyle(.plain)
+                                    if idx < matchedWorkspaces.count - 1 {
+                                        UUSAYCardDivider(leadingInset: 54)
+                                    }
+                                }
+                            }
+                        }
+
+                        if !matchedSessions.isEmpty {
+                            UUSAYSectionLabel("对话记录")
+                                .padding(.top, matchedWorkspaces.isEmpty ? 0 : 12)
+                            UUSAYCardGroup {
+                                ForEach(Array(matchedSessions.enumerated()), id: \.element.id) { idx, s in
+                                    Button {
+                                        Task { await store.openSession(s) }
+                                    } label: {
+                                        UUSAYRowContent(
+                                            icon: s.forkedFrom != nil ? "arrow.triangle.branch" : "bubble.left",
+                                            title: store.prefs.displayTitle(for: s),
+                                            showsChevron: true
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    if idx < matchedSessions.count - 1 {
+                                        UUSAYCardDivider(leadingInset: 54)
+                                    }
+                                }
+                            }
+                        }
+
+                        if matchedWorkspaces.isEmpty && matchedSessions.isEmpty {
+                            ContentUnavailableView("未找到匹配结果", systemImage: "magnifyingglass", description: Text("换个关键词试试。"))
+                                .padding(.top, 60)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 18)
+                    .padding(.bottom, 96)
+                }
+                .scrollDismissesKeyboard(.interactively)
+            }
+
+            // Bottom floating Liquid Glass Search Capsule + Close Orb right above keyboard
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        TextField("搜索", text: $query)
+                            .font(.body)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($isSearchFocused)
+                            .submitLabel(.search)
+                        if !query.isEmpty {
+                            Button {
+                                query = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 46)
+                    .uusayGlassCapsule(interactive: false)
+
+                    Button {
+                        isSearchFocused = false
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                            store.isSidebarSearchActive = false
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 46, height: 46)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .uusayGlassCircle(interactive: true)
+                    .accessibilityLabel("关闭搜索")
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            }
+        }
+        .onAppear {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(80))
+                isSearchFocused = true
+            }
+        }
     }
 }

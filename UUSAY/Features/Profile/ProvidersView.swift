@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct ProvidersView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
     @State private var editingProvider: ProviderDTO?
     @State private var showNewSheet = false
     @State private var modelPickerProvider: ProviderDTO?
@@ -12,72 +13,88 @@ public struct ProvidersView: View {
     public init() {}
 
     public var body: some View {
-        List {
+        UUSAYUnifiedPage(title: "模型与接口", leadingMode: .back) {
+            GlassOrbButton(symbolName: "plus", accessibilityLabel: "添加模型接口") {
+                showNewSheet = true
+            }
+        } content: {
             if store.providers.isEmpty {
                 ContentUnavailableView("暂未添加接口", systemImage: "cpu", description: Text("添加一个兼容 OpenAI 或 Anthropic 的接口后即可开始对话。"))
+                    .padding(.top, 60)
             } else {
                 ForEach(store.providers) { p in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(p.name).font(.body.weight(.semibold))
-                                    if p.id == store.activeProviderId {
-                                        Text("当前")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(store.prefs.accentTheme.color)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(store.prefs.accentTheme.color.opacity(0.14)))
+                    UUSAYCardGroup {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(alignment: .top) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 8) {
+                                        Text(p.name)
+                                            .font(.body.weight(.semibold))
+                                        if p.id == store.activeProviderId {
+                                            Text("当前")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
+                                        }
                                     }
+                                    Text(p.hasKey ? "已填密钥 · 已选 \(p.pickerModels.count) 个模型" : "未填写 API 密钥")
+                                        .font(.caption)
+                                        .foregroundStyle(p.hasKey ? Color.secondary : Color.orange)
                                 }
-                                Text(p.hasKey ? "已填密钥 · 已选 \(p.pickerModels.count) 个模型" : "未填写 API 密钥")
-                                    .font(.caption)
-                                    .foregroundStyle(p.hasKey ? Color.secondary : Color.orange)
+                                Spacer()
+                                Button("编辑") { editingProvider = p }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
+                                    .buttonStyle(.plain)
                             }
-                            Spacer()
-                            Button("编辑") { editingProvider = p }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                        }
 
-                        if p.hasKey {
-                            HStack(spacing: 10) {
-                                Button("获取模型列表") {
-                                    Task { await fetchModels(for: p) }
-                                }
-                                .font(.caption.weight(.medium))
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
+                            HStack(spacing: 8) {
+                                if p.hasKey {
+                                    Button("获取模型列表") {
+                                        Task { await fetchModels(for: p) }
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().fill(store.prefs.accentTheme.color))
+                                    .buttonStyle(.plain)
 
-                                Button("测试连通") {
-                                    Task { await testProvider(p) }
+                                    Button("测试连通") {
+                                        Task { await testProvider(p) }
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
+                                    .buttonStyle(.plain)
                                 }
-                                .font(.caption.weight(.medium))
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+
+                                Spacer()
+
+                                Button(role: .destructive) {
+                                    Task {
+                                        try? await store.api?.deleteProvider(id: p.id)
+                                        await store.refreshAll()
+                                    }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .padding(8)
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
-                    }
-                    .padding(.vertical, 4)
-                    .swipeActions {
-                        Button(role: .destructive) {
-                            Task {
-                                try? await store.api?.deleteProvider(id: p.id)
-                                await store.refreshAll()
-                            }
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                        }
+                        .padding(16)
                     }
                 }
-            }
-        }
-        .navigationTitle("模型与接口")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { showNewSheet = true } label: { Image(systemName: "plus") }
             }
         }
         .sheet(isPresented: $showNewSheet) {
@@ -92,47 +109,53 @@ public struct ProvidersView: View {
         }
         .sheet(item: $modelPickerProvider) { p in
             NavigationStack {
-                List {
+                UUSAYUnifiedPage(title: "选择模型（\(selectedSet.count)）", leadingMode: .close) {
+                    Button {
+                        Task { await saveSelectedModels(for: p) }
+                    } label: {
+                        Text("保存")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 14)
+                            .frame(height: 40)
+                    }
+                    .buttonStyle(.plain)
+                    .uusayGlassCapsule(interactive: true)
+                } content: {
                     if isFetchingModels {
                         ProgressView("正在拉取上游模型...")
                             .frame(maxWidth: .infinity)
+                            .padding(.top, 60)
                     } else if fetchedModels.isEmpty {
                         ContentUnavailableView("未获取到模型", systemImage: "tray")
+                            .padding(.top, 60)
                     } else {
-                        ForEach(fetchedModels, id: \.self) { m in
-                            Button {
-                                if selectedSet.contains(m) {
-                                    selectedSet.remove(m)
-                                } else {
-                                    selectedSet.insert(m)
-                                }
-                            } label: {
-                                HStack {
-                                    Text(m)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.primary)
-                                    Spacer()
+                        UUSAYCardGroup {
+                            ForEach(Array(fetchedModels.enumerated()), id: \.element) { idx, m in
+                                Button {
                                     if selectedSet.contains(m) {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(store.prefs.accentTheme.color)
+                                        selectedSet.remove(m)
                                     } else {
-                                        Image(systemName: "circle")
-                                            .foregroundStyle(.tertiary)
+                                        selectedSet.insert(m)
                                     }
+                                } label: {
+                                    HStack {
+                                        Text(m)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                        Image(systemName: selectedSet.contains(m) ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(selectedSet.contains(m) ? Color.primary : Color.secondary)
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .frame(minHeight: 48)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                if idx < fetchedModels.count - 1 {
+                                    UUSAYCardDivider()
                                 }
                             }
-                        }
-                    }
-                }
-                .navigationTitle("选择模型（\(selectedSet.count)）")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { modelPickerProvider = nil }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("保存") {
-                            Task { await saveSelectedModels(for: p) }
                         }
                     }
                 }
@@ -206,40 +229,64 @@ private struct ProviderEditSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("基本信息") {
+            UUSAYUnifiedPage(title: provider == nil ? "添加模型接口" : "编辑接口", leadingMode: .close) {
+                Button {
+                    Task { await save() }
+                } label: {
+                    Text("保存")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(name.trimmingCharacters(in: .whitespaces).isEmpty ? .tertiary : .primary)
+                        .padding(.horizontal, 14)
+                        .frame(height: 40)
+                }
+                .buttonStyle(.plain)
+                .uusayGlassCapsule(interactive: true)
+                .disabled(saving || name.trimmingCharacters(in: .whitespaces).isEmpty)
+            } content: {
+                UUSAYCardGroup("基本信息") {
                     TextField("显示名称（如 DeepSeek）", text: $name)
+                        .padding(.horizontal, 16).frame(minHeight: 50)
                     if provider == nil {
+                        UUSAYCardDivider()
                         TextField("唯一标识（如 deepseek）", text: $id)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .padding(.horizontal, 16).frame(minHeight: 50)
                     }
-                    Picker("协议类型", selection: $proto) {
-                        Text("OpenAI 兼容").tag("openai")
-                        Text("Anthropic").tag("anthropic")
+                    UUSAYCardDivider()
+                    HStack {
+                        Text("协议类型").font(.body)
+                        Spacer()
+                        Picker("协议类型", selection: $proto) {
+                            Text("OpenAI 兼容").tag("openai")
+                            Text("Anthropic").tag("anthropic")
+                        }
+                        .labelsHidden()
+                        .tint(.secondary)
                     }
+                    .padding(.horizontal, 16).frame(minHeight: 50)
                 }
-                Section("连接配置") {
+
+                UUSAYCardGroup("连接配置") {
                     TextField("接口地址（Base URL）", text: $baseURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                        .padding(.horizontal, 16).frame(minHeight: 50)
+                    UUSAYCardDivider()
                     SecureField(provider?.hasKey == true ? "留空则保留现有密钥" : "填写 API 密钥", text: $apiKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .padding(.horizontal, 16).frame(minHeight: 50)
+                    UUSAYCardDivider()
                     TextField("默认模型名（可选）", text: $model)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .padding(.horizontal, 16).frame(minHeight: 50)
+                    UUSAYCardDivider()
                     Toggle("启用此接口", isOn: $enabled)
-                }
-            }
-            .navigationTitle(provider == nil ? "添加模型接口" : "编辑接口")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { Task { await save() } }
-                        .disabled(saving || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .tint(store.prefs.accentTheme.color)
+                        .padding(.horizontal, 16).padding(.vertical, 11)
                 }
             }
             .onAppear {
