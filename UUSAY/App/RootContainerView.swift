@@ -186,6 +186,12 @@ public struct RootContainerView: View {
                 .task { await store.unlockWithBiometrics() }
             }
         }
+        // Keep the entire drawer/workspace canvas geometrically fixed while the
+        // keyboard is up in Chat. Without this the root ZStack shrinks to the
+        // keyboard-adjusted safe area and vertically centers its GeometryReaders,
+        // pushing the floating top bar down by half the keyboard height. The
+        // composer alone tracks the keyboard via KeyboardObserver.
+        .ignoresSafeArea(.keyboard, edges: store.activeTab == .chat ? .all : [])
         // Settings stays a native .sheet (never a full-screen cover). Whatever
         // surface opened it stays put underneath, so dismissing Settings returns
         // to the exact drawer/chat context the user came from.
