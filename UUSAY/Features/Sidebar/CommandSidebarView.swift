@@ -251,12 +251,12 @@ public struct CommandSidebarView: View {
                 } label: {
                     HStack(spacing: 7) {
                         Image(systemName: "square.and.pencil")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
                         Text("新建对话")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.system(size: 18, weight: .semibold))
                     }
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 16)
                     .frame(height: 44)
                     .contentShape(Capsule())
                 }
@@ -272,7 +272,7 @@ public struct CommandSidebarView: View {
                     store.showSettingsSheet = true
                 } label: {
                     ZStack(alignment: .bottomTrailing) {
-                        UUSAYPrismMark(size: 34, accent: store.prefs.accentTheme.color)
+                        UUSAYPrismMark(size: 30, accent: store.prefs.accentTheme.color)
                         Circle()
                             .fill(store.isOffline ? Color.orange : Color.green)
                             .frame(width: 9, height: 9)
@@ -288,7 +288,8 @@ public struct CommandSidebarView: View {
                 .uusayGlassCircle(interactive: true)
                 .accessibilityLabel("打开设置")
             }
-            .padding(.horizontal, 16)
+            .padding(.leading, 26)
+            .padding(.trailing, 16)
             .padding(.top, 4)
             .padding(.bottom, 6)
         }
@@ -296,10 +297,10 @@ public struct CommandSidebarView: View {
 
     private func historySectionHeader(_ title: String) -> some View {
         Text(title)
-            .font(.caption.weight(.medium))
+            .font(.subheadline)
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
             .padding(.bottom, 4)
     }
 
@@ -307,22 +308,17 @@ public struct CommandSidebarView: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: symbol)
-                    .font(.system(size: 16, weight: isActive ? .semibold : .medium))
+                    .font(.system(size: 19, weight: isActive ? .semibold : .medium))
                     .foregroundStyle(.primary)
-                    .frame(width: 22)
+                    .frame(width: 26)
                 Text(title)
-                    .font(.subheadline.weight(isActive ? .semibold : .regular))
+                    .font(.title3.weight(isActive ? .semibold : .regular))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer()
-                if isActive {
-                    Circle()
-                        .fill(store.prefs.accentTheme.color)
-                        .frame(width: 6, height: 6)
-                }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 44)
+            .padding(.horizontal, 16)
+            .frame(height: 48)
             .background(activeCapsule(isActive))
             .contentShape(Capsule())
         }
@@ -337,20 +333,21 @@ public struct CommandSidebarView: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "waveform.path.ecg")
-                    .font(.system(size: 16, weight: isActive ? .semibold : .medium))
+                    .font(.system(size: 19, weight: isActive ? .semibold : .medium))
                     .foregroundStyle(.primary)
-                    .frame(width: 22)
+                    .frame(width: 26)
                 Text("主机状态")
-                    .font(.subheadline.weight(isActive ? .semibold : .regular))
+                    .font(.title3.weight(isActive ? .semibold : .regular))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer()
                 Circle()
                     .fill(store.isOffline ? Color.orange : (healthy ? Color.green : Color.orange))
                     .frame(width: 7, height: 7)
+                    .padding(.trailing, 4)
             }
-            .padding(.horizontal, 12)
-            .frame(height: 44)
+            .padding(.horizontal, 16)
+            .frame(height: 48)
             .background(activeCapsule(isActive))
             .contentShape(Capsule())
         }
@@ -369,20 +366,16 @@ public struct CommandSidebarView: View {
                         .foregroundStyle(.secondary)
                 }
                 Text(store.prefs.displayTitle(for: s))
-                    .font(.subheadline.weight(isActive ? .semibold : .regular))
+                    .font(.title3.weight(isActive ? .semibold : .regular))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 6)
                 if isRunning {
                     BreathingDotsView(color: store.prefs.accentTheme.color)
-                } else if isActive {
-                    Circle()
-                        .fill(store.prefs.accentTheme.color)
-                        .frame(width: 6, height: 6)
                 }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 40)
+            .padding(.horizontal, 16)
+            .frame(height: 44)
             .background(activeCapsule(isActive))
             .contentShape(Capsule())
         }
@@ -412,11 +405,7 @@ public struct CommandSidebarView: View {
     private func activeCapsule(_ isActive: Bool) -> some View {
         if isActive {
             Capsule()
-                .fill(UUSAYTheme.subtleFill(scheme))
-                .overlay(
-                    Capsule()
-                        .strokeBorder(UUSAYTheme.cardStroke(scheme), lineWidth: 0.75)
-                )
+                .fill(scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.06))
         }
     }
 }

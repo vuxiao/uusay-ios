@@ -49,105 +49,129 @@ public struct RootContainerView: View {
             UUSAYTheme.surfaceBackground(scheme)
                 .ignoresSafeArea()
 
+            // Sidebar canvas stays on the real system safe area so its header/dock
+            // keep exact native insets.
             GeometryReader { geo in
-                let sidebarWidth = min(geo.size.width * 0.82, 332)
-                let rawProgress = ((store.isSidebarOpen ? sidebarWidth : 0) + dragOffset) / sidebarWidth
-                let progress = max(0, min(1, rawProgress))
-                let cardTranslateX = progress * sidebarWidth
-                let cardCornerRadius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
+                let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
+                let progress = sidebarProgress(width: sidebarWidth)
 
-                ZStack(alignment: .leading) {
-                    // Full-height unified sidebar canvas behind the pushed workspace card
-                    CommandSidebarView()
-                        .frame(width: sidebarWidth, height: geo.size.height)
-                        .opacity(0.72 + 0.28 * progress)
-                        .offset(x: -18 * (1 - progress))
-                        .allowsHitTesting(progress > 0.15)
-
-                    // Active Workspace Card (fills the safe workspace; chrome backdrops reach
-                    // under the status bar and home indicator from inside each screen).
-                    //
-                    // NOTE: deliberately no `.clipShape` on the NavigationStack. A clipping
-                    // ancestor disables Liquid Glass backdrop sampling for every descendant,
-                    // which previously made every header button / composer turn into flat
-                    // transparent plastic with legible text bleeding through. The rounded
-                    // drawer corners are instead painted by a four-corner "bite" overlay
-                    // that never touches the glass render tree.
-                    NavigationStack(path: $appStore.path) {
-                        activeWorkspaceRoot
-                            .uusayNavigationDestinations()
-                    }
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
-                    .overlay {
-                        if progress > 0.01 {
-                            // Invisible tap-catcher only: no dim wash / no shadow haze on the peek
-                            // strip. The sidebar is separated from the workspace by a clean hairline.
-                            Color.clear
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
-                                        store.isSidebarOpen = false
-                                    }
-                                }
-                        }
-                    }
-                    .overlay {
-                        if progress > 0.02 {
-                            RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
-                                .strokeBorder(UUSAYTheme.hairline(scheme).opacity(progress), lineWidth: 0.75)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .overlay {
-                        if progress > 0.005 {
-                            DrawerCornerBiteShape(radius: cardCornerRadius)
-                                .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .offset(x: cardTranslateX)
-                    .gesture(
-                        DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                            .onChanged { val in
-                                guard store.path.isEmpty, !store.isSidebarSearchActive else { return }
-                                if !store.isSidebarOpen && val.startLocation.x > 34 { return }
-                                guard abs(val.translation.width) > abs(val.translation.height) else { return }
-                                isDragging = true
-                                let raw = val.translation.width
-                                if store.isSidebarOpen {
-                                    dragOffset = max(-sidebarWidth, min(24, raw))
-                                } else {
-                                    dragOffset = max(-14, min(sidebarWidth + 20, raw))
-                                }
-                            }
-                            .onEnded { val in
-                                guard isDragging else { return }
-                                isDragging = false
-                                let velocity = val.predictedEndTranslation.width
-                                let shouldOpen: Bool
-                                if store.isSidebarOpen {
-                                    shouldOpen = !(val.translation.width < -sidebarWidth * 0.30 || velocity < -260)
-                                } else {
-                                    shouldOpen = (val.translation.width > sidebarWidth * 0.28 || velocity > 260)
-                                }
-                                if shouldOpen != store.isSidebarOpen {
-                                    HapticsEngine.sidebar(store.prefs)
-                                }
-                                withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
-                                    store.isSidebarOpen = shouldOpen
-                                    dragOffset = 0
-                                }
-                            }
-                    )
-                }
+                CommandSidebarView()
+                    .frame(width: sidebarWidth, height: geo.size.height)
+                    .opacity(0.72 + 0.28 * progress)
+                    .offset(x: -18 * (1 - progress))
+                    .allowsHitTesting(progress > 0.15)
             }
-            // Keep the geometry reader inside the real system safe area: SwiftUI then
-            // gives every screen its genuine top / bottom / keyboard insets, while the
-            // chrome backdrops below still extend under the status bar and the home
-            // indicator via `.ignoresSafeArea` on their own background layers.
-            // (Never re-inject safe areas with `.safeAreaPadding` on a fixed frame —
-            //  it expands the stack past the physical bottom and pushes docks off-screen.)
+
+            // True edge-to-edge workspace card silhouette: the pushed-back card runs
+            // from the physical top to the physical bottom (like iOS native push-back
+            // sidebars), with large rounded left corners and one soft ambient shadow.
+            // Its content still lays out in the system safe area below.
+            GeometryReader { fullGeo in
+                let sidebarWidth = Self.sidebarWidth(for: fullGeo.size.width)
+                let progress = sidebarProgress(width: sidebarWidth)
+                let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
+
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(UUSAYTheme.surfaceBackground(scheme))
+                    .frame(width: fullGeo.size.width, height: fullGeo.size.height)
+                    .shadow(
+                        color: .black.opacity((scheme == .dark ? 0.34 : 0.11) * progress),
+                        radius: 20,
+                        x: -6,
+                        y: 0
+                    )
+                    .offset(x: progress * sidebarWidth)
+            }
+            .ignoresSafeArea(.container, edges: .all)
+            .allowsHitTesting(false)
+
+            // Active Workspace content: deliberately no `.clipShape` on the
+            // NavigationStack. A clipping ancestor disables Liquid Glass backdrop
+            // sampling for every descendant. The full-screen rounded silhouette is
+            // painted by the sibling layers above instead.
+            GeometryReader { geo in
+                let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
+                let progress = sidebarProgress(width: sidebarWidth)
+                let cardTranslateX = progress * sidebarWidth
+
+                NavigationStack(path: $appStore.path) {
+                    activeWorkspaceRoot
+                        .uusayNavigationDestinations()
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
+                .overlay {
+                    if progress > 0.01 {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                                    store.isSidebarOpen = false
+                                }
+                            }
+                    }
+                }
+                .offset(x: cardTranslateX)
+                .gesture(
+                    DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                        .onChanged { val in
+                            guard store.path.isEmpty, !store.isSidebarSearchActive else { return }
+                            if !store.isSidebarOpen && val.startLocation.x > 34 { return }
+                            guard abs(val.translation.width) > abs(val.translation.height) else { return }
+                            isDragging = true
+                            let raw = val.translation.width
+                            if store.isSidebarOpen {
+                                dragOffset = max(-sidebarWidth, min(24, raw))
+                            } else {
+                                dragOffset = max(-14, min(sidebarWidth + 20, raw))
+                            }
+                        }
+                        .onEnded { val in
+                            guard isDragging else { return }
+                            isDragging = false
+                            let velocity = val.predictedEndTranslation.width
+                            let shouldOpen: Bool
+                            if store.isSidebarOpen {
+                                shouldOpen = !(val.translation.width < -sidebarWidth * 0.30 || velocity < -260)
+                            } else {
+                                shouldOpen = (val.translation.width > sidebarWidth * 0.28 || velocity > 260)
+                            }
+                            if shouldOpen != store.isSidebarOpen {
+                                HapticsEngine.sidebar(store.prefs)
+                            }
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                                store.isSidebarOpen = shouldOpen
+                                dragOffset = 0
+                            }
+                        }
+                )
+            }
+
+            // Full-screen card finish above the workspace but below sheets/search:
+            // 1. uniform push-back fade (white in light / black in dark) over the whole card,
+            // 2. clean rounded silhouette that cuts off any scroll-edge blur bleeding outside
+            //    the physical-screen corners,
+            // 3. one hairline edge only while the drawer is engaged.
+            GeometryReader { fullGeo in
+                let sidebarWidth = Self.sidebarWidth(for: fullGeo.size.width)
+                let progress = sidebarProgress(width: sidebarWidth)
+                let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(UUSAYTheme.surfaceBackground(scheme).opacity(0.49 * progress))
+
+                    DrawerCornerBiteShape(radius: radius)
+                        .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
+
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(UUSAYTheme.hairline(scheme).opacity(progress), lineWidth: 0.75)
+                }
+                .frame(width: fullGeo.size.width, height: fullGeo.size.height)
+                .offset(x: progress * sidebarWidth)
+            }
+            .ignoresSafeArea(.container, edges: .all)
+            .allowsHitTesting(false)
 
             // Full-width Liquid Glass Search Overlay (keeps peeking right workspace completely still!)
             if store.isSidebarSearchActive {
@@ -203,6 +227,17 @@ public struct RootContainerView: View {
                 await store.refreshAll()
             }
         }
+    }
+
+    /// Sidebar width matches the native iOS push-back proportion: ~73% of an
+    /// iPhone screen, capped at 320pt so a useful 120pt of the workspace card peeks.
+    private static func sidebarWidth(for width: CGFloat) -> CGFloat {
+        min(width * 0.82, 320)
+    }
+
+    private func sidebarProgress(width: CGFloat) -> CGFloat {
+        let raw = ((store.isSidebarOpen ? width : 0) + dragOffset) / width
+        return max(0, min(1, raw))
     }
 
     @ViewBuilder
