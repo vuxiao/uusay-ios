@@ -33,8 +33,6 @@ public struct ComposerIslandView: View {
     @State private var keepControlsExpanded = false
     @State private var restoreFocusAfterPicker = false
     @State private var isLoadingPhotos = false
-    @State private var keyboard = KeyboardObserver()
-    @State private var pendingPlusExpandTask: Task<Void, Never>?
 
     @ScaledMetric(relativeTo: .caption) private var permissionChipWidth: CGFloat = 64
 
@@ -82,7 +80,7 @@ public struct ComposerIslandView: View {
     /// Voice mode deliberately does NOT change the horizontal shell width, so
     /// pressing the mic never shifts the control out from under the finger.
     private var showsExpandedControls: Bool {
-        isInputFocused || store.chat.isEditing || canSend || isPlusExpanded || store.chat.isStreaming || keepControlsExpanded || permissionPickerPresented || pendingPlusExpandTask != nil
+        isInputFocused || store.chat.isEditing || canSend || isPlusExpanded || store.chat.isStreaming || keepControlsExpanded || permissionPickerPresented
     }
 
     /// Visible voice surface includes the preparation window (touch-down, touch
@@ -140,17 +138,12 @@ public struct ComposerIslandView: View {
         .animation(Self.contentSpring, value: chat.attachments.count)
         .animation(Self.contentSpring, value: isVoiceSessionActive)
         .onChange(of: isInputFocused) { _, focused in
-            if focused {
-                pendingPlusExpandTask?.cancel()
-                pendingPlusExpandTask = nil
-                if isPlusExpanded {
-                    isPlusExpanded = false
-                }
+            // Focusing the field folds the attachment tray away; the tray and
+            // permission chip animate through the same layout transaction as
+            // every other expanded-controls change.
+            if focused, isPlusExpanded {
+                isPlusExpanded = false
             }
-        }
-        .onDisappear {
-            pendingPlusExpandTask?.cancel()
-            pendingPlusExpandTask = nil
         }
         .onChange(of: store.voice.isRecording) { _, recording in
             if !recording, !holdStartInFlight, !isMicTouchDown, !isFinalizingVoice {
@@ -932,37 +925,15 @@ public struct ComposerIslandView: View {
 
     private func togglePlus() {
         HapticsEngine.button(store.prefs, style: .light)
-        if isPlusExpanded {
-            pendingPlusExpandTask?.cancel()
-            pendingPlusExpandTask = nil
-            isPlusExpanded = false
-            return
-        }
-        if isInputFocused || keyboard.height > 1 {
-            // Expanding the bottom safe-area bar while the keyboard's own
-            // safe-area animation is running makes SwiftUI reconcile two
-            // competing height animations each frame (the lag/stutter/white
-            // flash when the keyboard is up). Dismiss the keyboard first, wait
-            // for it to finish, then run the exact same expansion path as the
-            // already-smooth keyboard-hidden case.
-            pendingPlusExpandTask?.cancel()
-            isInputFocused = false
-            pendingPlusExpandTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(300))
-                guard !Task.isCancelled else { return }
-                pendingPlusExpandTask = nil
-                guard !isInputFocused, keyboard.height <= 1 else { return }
-                isPlusExpanded = true
-            }
-            return
-        }
-        isPlusExpanded = true
+        // One path for keyboard-visible and keyboard-hidden states. The chat
+        // screen no longer lets SwiftUI's automatic keyboard avoidance relayout
+        // the scroll view when the keyboard is up; it owns that inset itself, so
+        // growing the bar is the same single layout animation in both states.
+        isPlusExpanded.toggle()
     }
 
     private func closePlus() {
         guard isPlusExpanded else { return }
-        pendingPlusExpandTask?.cancel()
-        pendingPlusExpandTask = nil
         isPlusExpanded = false
     }
 

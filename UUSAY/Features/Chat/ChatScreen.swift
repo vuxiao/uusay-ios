@@ -19,6 +19,7 @@ public struct ChatScreen: View {
 
     @FocusState private var isInputFocused: Bool
     @State private var isPlusExpanded = false
+    @State private var keyboard = KeyboardObserver()
     @State private var scrollModel = ChatScrollModel()
     @State private var showSessionFilesSheet = false
     @State private var showRenameAlert = false
@@ -124,6 +125,14 @@ public struct ChatScreen: View {
                 .ignoresSafeArea()
                 .zIndex(30)
         }
+        // The composer bar used to sit inside SwiftUI's automatic keyboard
+        // avoidance. With the keyboard up, changing the bar's height (opening
+        // the + tray) made keyboard avoidance and the bar resize animate the
+        // scroll view every frame — the jitter/white flash that never happened
+        // with the keyboard hidden. Opt this subtree out of automatic avoidance
+        // and lift the bar ourselves with a single animated inset below; the
+        // scroll view still receives the bar's real height via safeAreaBar.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .onChange(of: chat.sessionId) { _, _ in
             scrollModel.scrollPosition = ScrollPosition(edge: .bottom)
             scrollModel.bottomDistance = 0
@@ -137,9 +146,24 @@ public struct ChatScreen: View {
 
     // MARK: - Bottom Safe-Area Bar (composer + measured frame for floating orb)
 
+    /// Keyboard overlap that our own bottom padding has to make up for. The
+    /// bar already rests inside the container bottom safe area (home
+    /// indicator), so only the part of the keyboard above that safe area is
+    /// needed; using the raw overlap would leave a 34pt gap above the keyboard.
+    private var keyboardLift: CGFloat {
+        let overlap = keyboard.height
+        guard overlap > 1 else { return 0 }
+        let bottomSafeArea = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .compactMap { $0.keyWindow }
+            .first?.safeAreaInsets.bottom ?? 0
+        return max(0, overlap - bottomSafeArea)
+    }
+
     private var bottomChrome: some View {
         ComposerIslandView(isInputFocused: $isInputFocused, isPlusExpanded: $isPlusExpanded)
             .padding(.top, UUSAYSpacing.xs)
+            .padding(.bottom, keyboardLift)
             .onGeometryChange(for: CGRect.self) { geo in
                 geo.frame(in: .global)
             } action: { frame in
