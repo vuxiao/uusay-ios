@@ -90,12 +90,12 @@ public struct ComposerIslandView: View {
             // The single permanent input row: normal ↔ voice recording stays inside this same row.
             inputRow
         }
-        .animation(Self.contentSpring, value: showsExpandedControls)
-        .animation(Self.contentSpring, value: chat.attachments.count)
         .uusayGlassRect(cornerRadius: Self.shellRadius, interactive: false)
         .padding(.horizontal, showsExpandedControls ? 12 : 44)
-        .padding(.top, 4)
-        .padding(.bottom, 6)
+        .padding(.top, 2)
+        .padding(.bottom, 4)
+        .animation(Self.contentSpring, value: showsExpandedControls)
+        .animation(Self.contentSpring, value: chat.attachments.count)
         .onChange(of: store.voice.autoCommittedText) { _, autoText in
             // 系统识别自行收尾时，把已识别出的文字自动落回输入框，避免语音条消失、内容丢失。
             guard let autoText, !autoText.isEmpty else { return }
