@@ -312,13 +312,15 @@ public struct StorageSettingsView: View {
 
     public var body: some View {
         List {
-            Section("缓存使用情况") {
+            Section {
                 HStack {
                     Text("本地会话与接口缓存")
                     Spacer()
                     Text(ByteFormatter.format(cacheSize))
                         .foregroundStyle(.secondary)
                 }
+            } header: {
+                Text("缓存使用情况")
             } footer: {
                 Text("已缓存的数据会从服务器重新拉取，清除不会删除你的历史对话。")
             }
