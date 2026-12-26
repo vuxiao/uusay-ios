@@ -63,6 +63,7 @@ public struct ChatScreen: View {
             if isEmpty {
                 showScrollOrb = false
                 isFollowingBottom = true
+                scrollPosition = ScrollPosition(edge: .bottom)
             }
         }
         .sheet(isPresented: $showSessionFilesSheet) {
