@@ -101,7 +101,10 @@ public struct ChatScreen: View {
                     }
                 }
                 .onScrollGeometryChange(for: CGFloat.self) { geo in
-                    max(0, geo.contentSize.height - geo.visibleRect.maxY)
+                    // 距内容底部的真实距离：把滚动偏移、容器高度与底部 contentInset
+                    // （输入岛 + 底部安全区）都算进去，而不是依赖坐标空间容易混淆的 visibleRect。
+                    let visibleBottom = geo.contentOffset.y + geo.containerSize.height - geo.contentInsets.bottom
+                    return max(0, geo.contentSize.height - visibleBottom)
                 } action: { _, distanceFromBottom in
                     if isUserDrivenScroll {
                         let scrolledUp = distanceFromBottom > 72

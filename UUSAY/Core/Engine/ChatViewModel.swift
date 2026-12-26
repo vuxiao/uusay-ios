@@ -386,13 +386,15 @@ public final class ChatViewModel {
                 return
             }
             let originalInput = inputText
+            let steerGeneration = loadGeneration
             inputText = ""
             do {
                 try await api.steerSession(id: sid, mode: "steer", instruction: text)
                 store.showToast("已补充指令，助手正在调整方向")
             } catch {
-                // 失败时把用户刚输入的内容还回输入框，不让补充指令凭空丢失。
-                if inputText.isEmpty { inputText = originalInput }
+                // 失败时把用户刚输入的内容还回输入框，不让补充指令凭空丢失；
+                // 但若等待期间已切换会话，就不能把旧会话的补充指令塞进新会话输入框。
+                if loadGeneration == steerGeneration, inputText.isEmpty { inputText = originalInput }
                 store.showToast(error.localizedDescription, isError: true)
             }
             return
@@ -401,6 +403,10 @@ public final class ChatViewModel {
         let rawInput = inputText
         let outgoingAttachments = attachments
         let outgoingText = text.isEmpty ? "请帮我分析这些附件。" : text
+        // 发送上下文快照：创建会话/上传附件期间若用户切了会话或新建对话，
+        // 这次发送必须作废，不能把消息追加进新会话或把界面劫持回旧会话。
+        let sendGen = loadGeneration
+        let originSessionId = sessionId
         inputText = ""
         attachments = []
         isUserScrolledUp = false
@@ -414,11 +420,13 @@ public final class ChatViewModel {
             do {
                 let firstTitle = String(outgoingText.prefix(28))
                 let created = try await api.createSession(title: firstTitle)
+                guard loadGeneration == sendGen, sessionId == nil else { return }
                 activeSessionId = created.id
                 sessionId = created.id
                 sessionTitle = created.title.isEmpty ? firstTitle : created.title
                 await store.refreshSessionsOnly()
             } catch {
+                guard loadGeneration == sendGen, sessionId == originSessionId else { return }
                 restoreFailedDraft(rawInput: rawInput, sentAttachments: outgoingAttachments)
                 store.showToast("创建对话失败：\(error.localizedDescription)", isError: true)
                 return
@@ -430,6 +438,7 @@ public final class ChatViewModel {
         var uploadedPaths: [String] = []
         var uploadedNames: [String] = []
         for att in outgoingAttachments {
+            guard loadGeneration == sendGen, sessionId == activeSessionId else { return }
             do {
                 let resp = try await api.uploadFile(
                     dir: "/tmp/uusay-uploads",
@@ -441,11 +450,13 @@ public final class ChatViewModel {
                 uploadedPaths.append(resp.path)
                 uploadedNames.append(att.filename)
             } catch {
+                guard loadGeneration == sendGen, sessionId == activeSessionId else { return }
                 restoreFailedDraft(rawInput: rawInput, sentAttachments: outgoingAttachments)
                 store.showToast("上传 \(att.filename) 失败：\(error.localizedDescription)", isError: true)
                 return
             }
         }
+        guard loadGeneration == sendGen, sessionId == activeSessionId else { return }
         for path in uploadedPaths where !sessionFiles.contains(path) {
             sessionFiles.append(path)
         }
@@ -493,6 +504,13 @@ public final class ChatViewModel {
             )
         } catch {
             finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: error.localizedDescription, turnId: turnId)
+            return
+        }
+
+        // 用户在请求构造期间点了「停止」（或已经开始下一轮）：不要再把流接上，
+        // 否则界面显示已停止，后台却继续吐字、还会和下一轮抢全局流状态。
+        guard isStreaming, activeTurnId == turnId else {
+            finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId, userStopped: true)
             return
         }
 

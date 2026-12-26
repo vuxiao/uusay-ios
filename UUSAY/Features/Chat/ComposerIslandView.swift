@@ -367,15 +367,12 @@ public struct ComposerIslandView: View {
                     }
                     trayPill("一键体检", symbol: "waveform.path.ecg") {
                         closePlus()
-                        let previousDraft = store.chat.inputText
-                        store.chat.inputText = "请检查当前主机 5 个核心服务、内存占用与安全校验状态，给我简明结论。"
-                        Task {
-                            await store.chat.send(store: store)
-                            // 发送流程把输入框清空了；若用户原本有未发送草稿，发送后原样还回，避免被快捷指令覆盖丢失。
-                            if !previousDraft.isEmpty && store.chat.inputText.isEmpty {
-                                store.chat.inputText = previousDraft
-                            }
-                        }
+                        let checkPrompt = "请检查当前主机 5 个核心服务、内存占用与安全校验状态，给我简明结论。"
+                        // 若输入框里已有未发送的草稿，和体检指令合并发送而不是直接覆盖，
+                        // 既不丢用户写了一半的内容，也避免发送后再异步还回草稿与切会话竞态。
+                        let existing = store.chat.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        store.chat.inputText = existing.isEmpty ? checkPrompt : "\(existing)\n\n\(checkPrompt)"
+                        Task { await store.chat.send(store: store) }
                     }
                     Button {
                         HapticsEngine.button(store.prefs, style: .soft)
