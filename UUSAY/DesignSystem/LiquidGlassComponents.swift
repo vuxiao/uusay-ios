@@ -404,6 +404,8 @@ public struct ToastBannerView: View {
                 .foregroundStyle(toast.isError ? Color.orange : Color.primary)
             Text(toast.text)
                 .font(.subheadline.weight(.medium))
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .lineLimit(2)
         }
         .padding(.horizontal, 14)

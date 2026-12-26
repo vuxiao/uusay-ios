@@ -194,11 +194,13 @@ public struct RootContainerView: View {
                     .zIndex(35)
             }
 
-            // Dynamic-Island-safe Top Toast Banner
+            // Dynamic-Island-safe toast banner: sits below the floating top bar
+            // (8pt padding + 44pt controls + 8pt gap from the safe-area top),
+            // never colliding with the sidebar/model/new-chat glass controls.
             if let toast = store.toast {
                 VStack {
                     ToastBannerView(toast: toast)
-                        .padding(.top, 8)
+                        .padding(.top, UUSAYSize.control + UUSAYSpacing.xs * 2)
                     Spacer()
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))
