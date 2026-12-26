@@ -240,6 +240,8 @@ public struct CommandSidebarView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .frame(minWidth: UUSAYSize.control, minHeight: UUSAYSize.control)
+            .uusayGlassCircle(interactive: true)
             .accessibilityLabel("搜索对话与工作区")
         }
         .frame(height: UUSAYSize.control)
@@ -250,9 +252,8 @@ public struct CommandSidebarView: View {
 
     private var sidebarDock: some View {
         // [ 新建对话 Capsule | Avatar -> Settings Direct ]
-        // The sidebar sits on a pure white canvas: the avatar stays a crisp
-        // borderless mark instead of a white glass disc, so no pale square/circle
-        // halo is left behind by backdrop sampling.
+        // Native Liquid Glass circles match the reference sidebar: the search
+        // and avatar controls sit inside the same glass treatment as the top bar.
         GlassEffectContainer(spacing: UUSAYSpacing.xs) {
             HStack(spacing: UUSAYSpacing.xs) {
                 Button {
@@ -280,7 +281,7 @@ public struct CommandSidebarView: View {
                     store.showSettingsSheet = true
                 } label: {
                     ZStack(alignment: .bottomTrailing) {
-                        UUSAYPrismMark(size: 36, accent: store.prefs.accentTheme.color)
+                        UUSAYPrismMark(size: 34, accent: store.prefs.accentTheme.color)
                         Circle()
                             .fill(store.isOffline ? Color.orange : Color.green)
                             .frame(width: 9, height: 9)
@@ -288,11 +289,14 @@ public struct CommandSidebarView: View {
                                 Circle()
                                     .strokeBorder(UUSAYTheme.surfaceBackground(scheme), lineWidth: 1.5)
                             )
+                            .offset(x: -2, y: -2)
                     }
                     .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                     .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .frame(minWidth: UUSAYSize.control, minHeight: UUSAYSize.control)
+                .uusayGlassCircle(interactive: true)
                 .accessibilityLabel("打开设置")
             }
             .padding(.horizontal, UUSAYSpacing.md)

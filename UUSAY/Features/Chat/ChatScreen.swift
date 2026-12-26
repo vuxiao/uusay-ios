@@ -17,7 +17,7 @@ public struct ChatScreen: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
 
-    @FocusState private var isInputFocused: Bool
+    @State private var isInputFocused = false
     @State private var keyboard = KeyboardObserver()
     @State private var scrollModel = ChatScrollModel()
     @State private var showSessionFilesSheet = false
@@ -26,6 +26,8 @@ public struct ChatScreen: View {
     @State private var showDeleteConfirm = false
     @State private var currentSessionIdForDeletion: String?
     @State private var windowTopInset: CGFloat = WindowTopInsetProbe.current()
+    @State private var showPlusMenu = false
+    @State private var plusMenuChoice: PlusMenuChoice?
 
     public init() {}
 
@@ -133,9 +135,25 @@ public struct ChatScreen: View {
             // The orb must live in the full-screen layer, not inside the bottom
             // safe-area bar: the bar's hosting container clips touches that fall
             // outside its own bounds, leaving a visible but untappable button.
+            // When the sidebar drawer is engaged, the pushed workspace reads as
+            // a clean rounded card (like the reference): give its header band an
+            // opaque surface so the corner mask never shows as a white patch
+            // over blurred message content.
+            if store.isSidebarOpen {
+                UUSAYTheme.surfaceBackground(scheme)
+                    .frame(height: windowTopInset + UUSAYSize.control + UUSAYSpacing.xs * 2)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .allowsHitTesting(false)
+                    .zIndex(29)
+                    .transition(.opacity)
+            }
+
             ChatScrollOrbLayer(model: scrollModel)
                 .ignoresSafeArea()
                 .zIndex(30)
+
+            plusMenuLayer
+                .zIndex(45)
         }
         // The composer bar used to sit inside SwiftUI's automatic keyboard
         // avoidance. With the keyboard up, changing the bar's height (opening
@@ -172,11 +190,90 @@ public struct ChatScreen: View {
             .compactMap { $0 as? UIWindowScene }
             .compactMap { $0.keyWindow }
             .first?.safeAreaInsets.bottom ?? 0
-        return max(0, overlap - bottomSafeArea)
+        // Keep a breathing gap between the island and the keyboard instead of
+        // letting the glass shell sit flush against the first key row.
+        return max(0, overlap - bottomSafeArea) + 10
+    }
+
+    private var selectedModelOptionID: String {
+        store.availableModelOptions.first {
+            $0.providerId == store.activeProviderId && $0.model == store.activeModelDisplayName
+        }?.id ?? ""
+    }
+
+    private var modelSelectionBinding: Binding<String> {
+        Binding(
+            get: { selectedModelOptionID },
+            set: { id in
+                guard let opt = store.availableModelOptions.first(where: { $0.id == id }) else { return }
+                Task { await store.selectModel(opt) }
+            }
+        )
+    }
+
+    private var autonomySelectionBinding: Binding<AutonomyMode> {
+        Binding(
+            get: { store.autonomyMode },
+            set: { mode in
+                guard mode != store.autonomyMode else { return }
+                Task { await store.setAutonomyMode(mode) }
+            }
+        )
+    }
+
+    // MARK: - Plus Attachment Menu (anchored above +, growing up-right, island stays visible)
+
+    private var plusMenuLayer: some View {
+        GeometryReader { geo in
+            if showPlusMenu, scrollModel.composerGlobalFrame != .zero {
+                let frame = scrollModel.composerGlobalFrame
+                let panelWidth: CGFloat = 226
+                let panelHeight = PlusAttachmentMenuView.height
+                let leading = min(max(frame.minX + Self.composerInset + 8, 12), geo.size.width - panelWidth - 12)
+                let bottomY = frame.minY - 4
+                let centerY = bottomY - 8 - panelHeight / 2
+
+                ZStack(alignment: .topLeading) {
+                    Color.black.opacity(0.001)
+                        .contentShape(Rectangle())
+                        .onTapGesture { closePlusMenu() }
+
+                    PlusAttachmentMenuView(
+                        onPhotos: { pickFromPlusMenu(.photos) },
+                        onCamera: { pickFromPlusMenu(.camera) },
+                        onFiles: { pickFromPlusMenu(.files) }
+                    )
+                    .frame(width: panelWidth)
+                    .position(x: leading + panelWidth / 2, y: centerY)
+                    .transition(.scale(scale: 0.86, anchor: .bottomLeading).combined(with: .opacity))
+                }
+                .ignoresSafeArea()
+            }
+        }
+        .allowsHitTesting(showPlusMenu)
+    }
+
+    private static let composerInset: CGFloat = 12
+
+    private func closePlusMenu() {
+        withAnimation(.snappy(duration: 0.20, extraBounce: 0)) {
+            showPlusMenu = false
+        }
+    }
+
+    private func pickFromPlusMenu(_ choice: PlusMenuChoice) {
+        closePlusMenu()
+        DispatchQueue.main.async {
+            plusMenuChoice = choice
+        }
     }
 
     private var bottomChrome: some View {
-        ComposerIslandView(isInputFocused: $isInputFocused)
+        ComposerIslandView(
+            isInputFocused: $isInputFocused,
+            showPlusMenu: $showPlusMenu,
+            plusChoice: $plusMenuChoice
+        )
             .padding(.top, UUSAYSpacing.xs)
             .padding(.bottom, keyboardLift)
             .onGeometryChange(for: CGRect.self) { geo in
@@ -218,60 +315,56 @@ public struct ChatScreen: View {
                 .uusayGlassCircle(interactive: true)
                 .accessibilityLabel("打开侧边栏")
 
-                // Unified Native iOS 26 Liquid Glass Menu for Model, Permission Tier & Chat Display!
+                // Main Liquid Glass menu anchored on the model/avatar capsule:
+                // 切换模型 → 模型列表子菜单（原生滚动，最多同时露出四行）
+                // 多代理协作 / 标准模式 互斥切换
+                // 权限模式 → 三种权限子菜单
                 Menu {
-                    Section("切换模型") {
-                        let opts = store.availableModelOptions
-                        if opts.isEmpty {
-                            Button {
-                                store.push(.providers)
-                            } label: {
-                                Label("暂未配置，点此添加接口", systemImage: "plus.circle")
-                            }
-                        } else {
-                            ForEach(opts) { opt in
-                                Button {
-                                    Task { await store.selectModel(opt) }
-                                } label: {
-                                    let isSelected = opt.providerId == store.activeProviderId && opt.model == store.activeModelDisplayName
-                                    Label(
-                                        "\(opt.model)（\(opt.providerName)）",
-                                        systemImage: isSelected ? "checkmark" : "cpu"
-                                    )
-                                }
+                    if store.availableModelOptions.isEmpty {
+                        Button {
+                            store.push(.providers)
+                        } label: {
+                            Label("暂未配置，点此添加接口", systemImage: "plus.circle")
+                        }
+                    } else {
+                        Picker("切换模型", selection: modelSelectionBinding) {
+                            ForEach(store.availableModelOptions) { opt in
+                                Text(opt.model).tag(opt.id)
                             }
                         }
-                    }
-
-                    Section("本对话显示") {
-                        Toggle(isOn: $chat.showToolCalls) {
-                            Label("工具调用", systemImage: "wrench.and.screwdriver")
-                        }
-                        Toggle(isOn: $chat.showThinking) {
-                            Label("思考过程", systemImage: "sparkles")
-                        }
-                        Toggle(isOn: $chat.foldFinishedTurns) {
-                            Label("完成后自动折叠", systemImage: "arrow.down.right.and.arrow.up.left")
-                        }
-                    }
-
-                    if !chat.sessionGrants.isEmpty {
-                        Section {
-                            Button(role: .destructive) {
-                                Task { await store.chat.clearGrants(store: store) }
-                            } label: {
-                                Label("清空本对话临时授权（\(chat.sessionGrants.count)）", systemImage: "shield.slash")
-                            }
-                        }
+                        .pickerStyle(.menu)
                     }
 
                     Divider()
 
                     Button {
-                        store.push(.providers)
+                        HapticsEngine.button(store.prefs, style: .light)
+                        store.prefs.teamCollaborationEnabled = true
                     } label: {
-                        Label("模型与接口管理", systemImage: "slider.horizontal.3")
+                        Label(
+                            "多代理协作",
+                            systemImage: store.prefs.teamCollaborationEnabled ? "checkmark" : "person.2"
+                        )
                     }
+
+                    Button {
+                        HapticsEngine.button(store.prefs, style: .soft)
+                        store.prefs.teamCollaborationEnabled = false
+                    } label: {
+                        Label(
+                            "标准模式",
+                            systemImage: store.prefs.teamCollaborationEnabled ? "slider.horizontal.3" : "checkmark"
+                        )
+                    }
+
+                    Divider()
+
+                    Picker("权限模式", selection: autonomySelectionBinding) {
+                        ForEach(AutonomyMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
                 } label: {
                     HStack(spacing: UUSAYSpacing.xs) {
                         UUSAYPrismMark(size: UUSAYSize.avatar24, accent: store.prefs.accentTheme.color)
@@ -290,7 +383,8 @@ public struct ChatScreen: View {
                 }
                 .tint(.primary)
                 .uusayGlassCapsule(interactive: true)
-                .accessibilityLabel("切换模型与本对话设置")
+                .accessibilityLabel("切换模型、工作模式与权限")
+                .accessibilityIdentifier("chat.menu.trigger")
 
                 Spacer(minLength: UUSAYSpacing.xxs)
 

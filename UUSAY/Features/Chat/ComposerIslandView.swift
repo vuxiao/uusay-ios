@@ -17,7 +17,9 @@ private struct LightboxTarget: Identifiable {
 public struct ComposerIslandView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
-    @FocusState.Binding var isInputFocused: Bool
+    @Binding var isInputFocused: Bool
+    @Binding var showPlusMenu: Bool
+    @Binding var plusChoice: PlusMenuChoice?
 
     @State private var showCamera = false
     @State private var showPhotosSheet = false
@@ -28,9 +30,6 @@ public struct ComposerIslandView: View {
     @State private var restoreFocusAfterPicker = false
     @State private var isLoadingPhotos = false
 
-    @State private var permissionPickerPresented = false
-    @State private var restoreFocusAfterPermission = false
-
     @State private var voiceFlowActive = false
     @State private var isFinalizingVoice = false
     @State private var restoreFocusAfterVoice = false
@@ -40,8 +39,14 @@ public struct ComposerIslandView: View {
 
     @ScaledMetric(relativeTo: .body) private var inputFontSize: CGFloat = 16
 
-    public init(isInputFocused: FocusState<Bool>.Binding) {
+    public init(
+        isInputFocused: Binding<Bool>,
+        showPlusMenu: Binding<Bool>,
+        plusChoice: Binding<PlusMenuChoice?>
+    ) {
         self._isInputFocused = isInputFocused
+        self._showPlusMenu = showPlusMenu
+        self._plusChoice = plusChoice
     }
 
     private static var contentSpring: Animation { .snappy(duration: 0.24, extraBounce: 0) }
@@ -55,21 +60,12 @@ public struct ComposerIslandView: View {
         inputFontSize * store.prefs.textScale
     }
 
-    private var permColor: Color {
-        UUSAYTheme.permissionColor(store.autonomyMode, rootTakeover: store.rootTakeoverActive)
-    }
-
     private var canSend: Bool {
         !store.chat.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.chat.attachments.isEmpty
     }
 
     private var isVoiceSessionActive: Bool {
         voiceFlowActive || isFinalizingVoice || store.voice.isRecording
-    }
-
-    private var showsToolbar: Bool {
-        guard !isVoiceSessionActive else { return false }
-        return isInputFocused || canSend || store.chat.isEditing || store.chat.isStreaming || permissionPickerPresented
     }
 
     private var trailingReserve: CGFloat {
@@ -85,211 +81,89 @@ public struct ComposerIslandView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            if showsToolbar {
-                toolbarRow
-                    .padding(.horizontal, UUSAYSpacing.sm)
-                    .padding(.bottom, 6)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+        islandBody
+            .padding(.horizontal, UUSAYSpacing.sm)
+            .animation(Self.contentSpring, value: store.chat.attachments.count)
+            .animation(Self.contentSpring, value: isVoiceSessionActive)
+            .animation(Self.heightSpring, value: textViewHeight)
+            .animation(Self.contentSpring, value: canSend)
+            .onChange(of: plusChoice) { _, choice in
+                guard let choice else { return }
+                plusChoice = nil
+                handlePlusChoice(choice)
             }
-
-            islandBody
-                .padding(.horizontal, UUSAYSpacing.sm)
-        }
-        .animation(Self.contentSpring, value: showsToolbar)
-        .animation(Self.contentSpring, value: store.chat.attachments.count)
-        .animation(Self.contentSpring, value: isVoiceSessionActive)
-        .animation(Self.heightSpring, value: textViewHeight)
-        .animation(Self.contentSpring, value: canSend)
-        .onChange(of: store.voice.isRecording) { _, recording in
-            if !recording, !isFinalizingVoice {
+            .onChange(of: store.voice.isRecording) { _, recording in
+                if !recording, !isFinalizingVoice {
+                    voiceFlowActive = false
+                }
+            }
+            .onChange(of: store.voice.errorMessage) { _, message in
+                guard let message, !message.isEmpty else { return }
+                store.voice.errorMessage = nil
+                isFinalizingVoice = false
                 voiceFlowActive = false
+                if store.voice.isRecording { store.voice.cancel() }
+                store.showToast(message, isError: true)
             }
-        }
-        .onChange(of: store.voice.errorMessage) { _, message in
-            guard let message, !message.isEmpty else { return }
-            store.voice.errorMessage = nil
-            isFinalizingVoice = false
-            voiceFlowActive = false
-            if store.voice.isRecording { store.voice.cancel() }
-            store.showToast(message, isError: true)
-        }
-        .onChange(of: permissionPickerPresented) { _, presented in
-            if !presented, restoreFocusAfterPermission {
-                restoreFocusAfterPermission = false
-                Task { @MainActor in
-                    await Task.yield()
-                    isInputFocused = true
+            .onChange(of: store.voice.autoCommittedText) { _, autoText in
+                // 系统自行收尾：把识别文字插回当前光标位置，保留草稿，不自动发送。
+                guard let autoText, !autoText.isEmpty else { return }
+                store.voice.autoCommittedText = nil
+                isFinalizingVoice = false
+                voiceFlowActive = false
+                insertDictatedText(autoText)
+            }
+            .sheet(isPresented: $showCamera, onDismiss: finishPickerPresentation) {
+                CameraHalfSheetView { data, name in
+                    store.chat.attachments.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
                 }
+                .presentationDetents([.fraction(0.62), .large], selection: $cameraDetent)
+                .presentationCornerRadius(UUSAYRadius.xxl)
+                .presentationDragIndicator(.hidden)
+                .presentationBackground(.black)
             }
-        }
-        .onChange(of: store.voice.autoCommittedText) { _, autoText in
-            // 系统自行收尾：把识别文字插回当前光标位置，保留草稿，不自动发送。
-            guard let autoText, !autoText.isEmpty else { return }
-            store.voice.autoCommittedText = nil
-            isFinalizingVoice = false
-            voiceFlowActive = false
-            insertDictatedText(autoText)
-        }
-        .sheet(isPresented: $showCamera, onDismiss: finishPickerPresentation) {
-            CameraHalfSheetView { data, name in
-                store.chat.attachments.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
-            }
-            .presentationDetents([.fraction(0.62), .large], selection: $cameraDetent)
-            .presentationCornerRadius(UUSAYRadius.xxl)
-            .presentationDragIndicator(.hidden)
-            .presentationBackground(.black)
-        }
-        // Native system Photos picker sheet: Cancel/Add, search, albums, privacy
-        // prompt, Face ID unlock and interactive swipe-to-dismiss are all supplied
-        // by the system. Do not embed it in a custom detent sheet.
-        .photosPicker(
-            isPresented: $showPhotosSheet,
-            selection: $photoSelection,
-            maxSelectionCount: 10,
-            selectionBehavior: .default,
-            matching: .images,
-            preferredItemEncoding: .current
-        )
-        .onChange(of: showPhotosSheet) { _, presented in
-            if !presented { finishPickerPresentation() }
-        }
-        .onChange(of: photoSelection) { _, items in
-            guard !items.isEmpty else { return }
-            loadSelectedPhotos(items)
-        }
-        .fullScreenCover(item: $lightbox, onDismiss: finishPickerPresentation) { target in
-            ImageLightboxView(data: target.data, filename: target.name)
-        }
-    }
-
-    // MARK: - Toolbar Above the Island (Work Mode + Autonomy)
-
-    private var toolbarRow: some View {
-        HStack(spacing: UUSAYSpacing.xs) {
-            workModeMenu
-            Spacer(minLength: UUSAYSpacing.xs)
-            permissionChip
-        }
-        .frame(height: 32)
-    }
-
-    private var workModeMenu: some View {
-        let collaborating = store.prefs.teamCollaborationEnabled
-        return Menu {
-            Button {
-                HapticsEngine.button(store.prefs, style: .light)
-                store.prefs.teamCollaborationEnabled = false
-            } label: {
-                Label("标准模式", systemImage: collaborating ? "bolt.fill" : "checkmark")
-            }
-            Button {
-                HapticsEngine.button(store.prefs, style: .soft)
-                store.prefs.teamCollaborationEnabled = true
-            } label: {
-                Label("多代理协作", systemImage: collaborating ? "checkmark" : "person.2")
-            }
-        } label: {
-            HStack(spacing: UUSAYSpacing.xxs) {
-                Image(systemName: collaborating ? "person.2.fill" : "slider.horizontal.3")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 14, height: 14)
-                Text("工作模式")
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-            }
-            .foregroundStyle(collaborating ? store.prefs.accentTheme.color : Color.primary)
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(
-                Capsule().fill(collaborating ? store.prefs.accentTheme.color.opacity(0.14) : UUSAYTheme.subtleFill(scheme))
+            // Native system Photos picker sheet: Cancel/Add, search, albums, privacy
+            // prompt, Face ID unlock and interactive swipe-to-dismiss are all supplied
+            // by the system. Do not embed it in a custom detent sheet.
+            .photosPicker(
+                isPresented: $showPhotosSheet,
+                selection: $photoSelection,
+                maxSelectionCount: 10,
+                selectionBehavior: .default,
+                matching: .images,
+                preferredItemEncoding: .current
             )
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("工作模式")
-        .accessibilityValue(collaborating ? "多代理协作" : "标准模式")
-        .accessibilityIdentifier("composer.workMode")
+            .onChange(of: showPhotosSheet) { _, presented in
+                if !presented { finishPickerPresentation() }
+            }
+            .onChange(of: photoSelection) { _, items in
+                guard !items.isEmpty else { return }
+                loadSelectedPhotos(items)
+            }
+            .fullScreenCover(item: $lightbox, onDismiss: finishPickerPresentation) { target in
+                ImageLightboxView(data: target.data, filename: target.name)
+            }
     }
 
-    private var permissionChip: some View {
-        Button {
-            HapticsEngine.button(store.prefs, style: .light)
-            restoreFocusAfterPermission = isInputFocused
-            permissionPickerPresented = true
-        } label: {
-            HStack(spacing: UUSAYSpacing.xxs) {
-                Image(systemName: store.rootTakeoverActive ? "flame.fill" : store.autonomyMode.symbolName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .frame(width: 14, height: 14)
-                Text(store.rootTakeoverActive ? "接管" : store.autonomyMode.shortTitle)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-            }
-            .foregroundStyle(permColor)
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(Capsule().fill(permColor.opacity(0.14)))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .popover(isPresented: $permissionPickerPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
-            permissionPopover
-                .presentationCompactAdaptation(.popover)
-                .presentationBackground(.regularMaterial)
-        }
-        .accessibilityLabel("切换权限模式")
-        .accessibilityValue(store.rootTakeoverActive ? "接管" : store.autonomyMode.title)
-        .accessibilityIdentifier("composer.permission")
-    }
+    // MARK: - Plus Menu Routing
 
-    private var permissionPopover: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("权限模式")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, UUSAYSpacing.sm)
-                .padding(.top, UUSAYSpacing.sm)
-                .padding(.bottom, UUSAYSpacing.xs)
-
-            ForEach(AutonomyMode.allCases) { mode in
-                Button {
-                    HapticsEngine.button(store.prefs, style: .light)
-                    permissionPickerPresented = false
-                    Task { await store.setAutonomyMode(mode) }
-                } label: {
-                    HStack(spacing: UUSAYSpacing.sm) {
-                        Image(systemName: mode.symbolName)
-                            .frame(width: UUSAYSize.icon16, height: UUSAYSize.icon16)
-                            .foregroundStyle(store.autonomyMode == mode ? permColor : .secondary)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(mode.title)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Text(mode.subtitle)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: UUSAYSpacing.xs)
-                        if store.autonomyMode == mode {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(permColor)
-                        }
-                    }
-                    .padding(.horizontal, UUSAYSpacing.sm)
-                    .frame(minHeight: UUSAYSize.control)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+    private func handlePlusChoice(_ choice: PlusMenuChoice) {
+        switch choice {
+        case .photos:
+            beginPickerPresentation()
+            showPhotosSheet = true
+        case .camera:
+            beginPickerPresentation()
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                showCamera = true
+            } else {
+                finishPickerPresentation()
+                store.showToast("当前设备不支持相机", isError: true)
             }
+        case .files:
+            beginPickerPresentation()
+            presentDocumentPicker()
         }
-        .padding(.bottom, UUSAYSpacing.xs)
-        .frame(width: 286)
     }
 
     // MARK: - Island Body
@@ -396,43 +270,23 @@ public struct ComposerIslandView: View {
     }
 
     private var plusMenu: some View {
-        Menu {
-            Button {
-                beginPickerPresentation()
-                showPhotosSheet = true
-            } label: {
-                Label("照片", systemImage: "photo.on.rectangle")
-            }
-
-            Button {
-                beginPickerPresentation()
-                if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                    showCamera = true
-                } else {
-                    finishPickerPresentation()
-                    store.showToast("当前设备不支持相机", isError: true)
-                }
-            } label: {
-                Label("拍照", systemImage: "camera")
-            }
-
-            Button {
-                beginPickerPresentation()
-                presentDocumentPicker()
-            } label: {
-                Label("文件", systemImage: "paperclip")
+        Button {
+            HapticsEngine.button(store.prefs, style: .light)
+            withAnimation(.snappy(duration: 0.22, extraBounce: 0.04)) {
+                showPlusMenu.toggle()
             }
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: UUSAYSize.icon16, weight: .medium))
                 .foregroundStyle(.primary)
+                .rotationEffect(.degrees(showPlusMenu ? 45 : 0))
                 .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .tint(.primary)
         .padding(.top, UUSAYSpacing.xxs)
-        .accessibilityLabel("添加照片、拍照或文件")
+        .accessibilityLabel(showPlusMenu ? "关闭添加菜单" : "添加照片、拍照或文件")
         .accessibilityIdentifier("composer.plus")
     }
 
@@ -873,7 +727,7 @@ private struct ComposerTextView: UIViewRepresentable {
     @Binding var contentHeight: CGFloat
     let fontSize: CGFloat
     let maxLines: Int
-    let isFocused: FocusState<Bool>.Binding
+    @Binding var isFocused: Bool
     let proxy: ComposerTextProxy
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -1108,5 +962,63 @@ private struct AttachmentThumbnailView: View {
                 image = decoded
             }
         }
+    }
+}
+// MARK: - Plus Attachment Menu (anchored liquid glass popover above the + button)
+
+enum PlusMenuChoice {
+    case photos
+    case camera
+    case files
+}
+
+struct PlusAttachmentMenuView: View {
+    static let height: CGFloat = 154
+
+    let onPhotos: () -> Void
+    let onCamera: () -> Void
+    let onFiles: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            row(icon: "photo.on.rectangle", title: "照片", id: "photos", action: onPhotos)
+            rowDivider
+            row(icon: "camera", title: "拍照", id: "camera", action: onCamera)
+            rowDivider
+            row(icon: "paperclip", title: "文件", id: "files", action: onFiles)
+        }
+        .padding(.vertical, 8)
+        .frame(height: Self.height)
+        .uusayGlassRect(cornerRadius: 26, interactive: false)
+        .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.16), radius: 24, x: 0, y: 10)
+    }
+
+    private var rowDivider: some View {
+        Rectangle()
+            .fill(UUSAYTheme.hairline(scheme))
+            .frame(height: 0.6)
+            .padding(.horizontal, 16)
+    }
+
+    private func row(icon: String, title: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .medium))
+                    .frame(width: 22, height: 22)
+                Text(title)
+                    .font(.system(size: 16, weight: .medium))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 16)
+            .frame(height: 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("plusmenu.\(id)")
     }
 }

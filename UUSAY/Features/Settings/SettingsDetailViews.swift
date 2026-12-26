@@ -115,6 +115,7 @@ public struct ChatBehaviorSettingsView: View {
 
     public var body: some View {
         @Bindable var prefs = store.prefs
+        @Bindable var chat = store.chat
 
         UUSAYUnifiedPage(title: "对话", leadingMode: .back) {
             VStack(alignment: .leading, spacing: UUSAYSpacing.xs) {
@@ -200,6 +201,14 @@ public struct ChatBehaviorSettingsView: View {
                 .tint(prefs.accentTheme.color)
                 .padding(.horizontal, UUSAYSpacing.md)
                 .padding(.vertical, UUSAYSpacing.sm)
+            }
+
+            UUSAYCardGroup("本对话显示") {
+                unifiedToggle("工具调用", isOn: $chat.showToolCalls)
+                UUSAYCardDivider()
+                unifiedToggle("思考过程", isOn: $chat.showThinking)
+                UUSAYCardDivider()
+                unifiedToggle("回复完成后自动折叠过程", isOn: $chat.foldFinishedTurns)
             }
 
             UUSAYCardGroup("新对话默认显示") {

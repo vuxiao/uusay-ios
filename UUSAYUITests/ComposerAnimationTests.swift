@@ -47,16 +47,18 @@ final class ComposerAnimationTests: XCTestCase {
         let keyboardTopY = topButton.frame.midY
         XCTAssertGreaterThan(keyboardTopY, 75, "top bar must stay below the status bar with keyboard visible")
 
-        XCTAssertTrue(element("composer.workMode", in: app).waitForExistence(timeout: 3), "work mode menu should sit above the island while focused")
-        XCTAssertTrue(element("composer.permission", in: app).waitForExistence(timeout: 3), "autonomy chip should sit above the island while focused")
+        XCTAssertFalse(element("composer.workMode", in: app).exists, "work mode must not sit above the island")
+        XCTAssertFalse(element("composer.permission", in: app).exists, "permission must not sit above the island")
 
         let plus = plusButton(in: app)
         XCTAssertTrue(plus.waitForExistence(timeout: 5), "plus button should exist")
         plus.tap()
-        XCTAssertTrue(app.buttons["照片"].waitForExistence(timeout: 4), "native attachment menu should show Photos")
+        XCTAssertTrue(element("plusmenu.photos", in: app).waitForExistence(timeout: 4), "glass attachment menu should show Photos")
         attachScreenshot("keyboard-plus-menu")
-        XCTAssertTrue(app.buttons["拍照"].exists, "native attachment menu should show Camera")
-        XCTAssertTrue(app.buttons["文件"].exists, "native attachment menu should show Files")
+        XCTAssertTrue(element("plusmenu.camera", in: app).exists, "glass attachment menu should show Camera")
+        XCTAssertTrue(element("plusmenu.files", in: app).exists, "glass attachment menu should show Files")
+        XCTAssertTrue(input.exists, "input island must stay visible while the plus menu is open")
+        XCTAssertTrue(keyboard.exists, "keyboard must stay visible while the plus menu is open")
         XCTAssertFalse(app.buttons["一键体检"].exists, "agent actions must not live in the attachment menu")
         XCTAssertFalse(app.buttons["协作模式"].exists, "collaboration must not live in the attachment menu")
         XCTAssertFalse(app.buttons["主机文件"].exists, "host file prompt must not live in the attachment menu")
@@ -72,7 +74,7 @@ final class ComposerAnimationTests: XCTestCase {
         // Dismiss the menu by tapping an empty area of the chat canvas.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
         sleep(1)
-        XCTAssertFalse(app.buttons["照片"].exists, "native attachment menu should dismiss")
+        XCTAssertFalse(element("plusmenu.photos", in: app).exists, "glass attachment menu should dismiss")
     }
 
     func testPlusMenuWithoutKeyboard() throws {
@@ -82,13 +84,32 @@ final class ComposerAnimationTests: XCTestCase {
         sleep(1)
         XCTAssertFalse(element("composer.permission", in: app).exists, "toolbar should stay hidden in the idle single-line state")
         plus.tap()
-        XCTAssertTrue(app.buttons["照片"].waitForExistence(timeout: 4), "native attachment menu should show Photos")
+        XCTAssertTrue(element("plusmenu.photos", in: app).waitForExistence(timeout: 4), "glass attachment menu should show Photos")
         attachScreenshot("idle-plus-menu")
-        XCTAssertTrue(app.buttons["拍照"].exists)
-        XCTAssertTrue(app.buttons["文件"].exists)
+        XCTAssertTrue(element("plusmenu.camera", in: app).exists)
+        XCTAssertTrue(element("plusmenu.files", in: app).exists)
+        XCTAssertTrue(inputField(in: app).exists, "input island must stay visible while the plus menu is open")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
         sleep(1)
-        XCTAssertFalse(app.buttons["照片"].exists)
+        XCTAssertFalse(element("plusmenu.photos", in: app).exists)
+    }
+
+    func testTopMenuContainsModelModesAndPermissions() throws {
+        let app = launchApp()
+        let trigger = element("chat.menu.trigger", in: app)
+        XCTAssertTrue(trigger.waitForExistence(timeout: 15), "model capsule menu should exist")
+        trigger.tap()
+        XCTAssertTrue(app.buttons["切换模型"].waitForExistence(timeout: 4), "main menu should offer model switching")
+        XCTAssertTrue(app.buttons["多代理协作"].exists, "main menu should offer collaboration mode")
+        XCTAssertTrue(app.buttons["标准模式"].exists, "main menu should offer standard mode")
+        XCTAssertTrue(app.buttons["权限模式"].exists, "main menu should offer permission mode")
+        XCTAssertFalse(app.buttons["工具调用"].exists, "in-session display toggles must be moved to Settings")
+        XCTAssertFalse(app.buttons["思考过程"].exists, "in-session display toggles must be moved to Settings")
+        XCTAssertFalse(app.buttons["完成后自动折叠"].exists, "in-session display toggles must be moved to Settings")
+        attachScreenshot("top-glass-menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).tap()
+        sleep(1)
+        XCTAssertFalse(app.buttons["切换模型"].exists)
     }
 
     func testComposerMultilineGrowsAndShowsSend() throws {
