@@ -100,13 +100,16 @@ public struct ComposerIslandView: View {
             }
 
             // The `+` tray lives INSIDE the same glass shell and is revealed by
-            // moving only the shell's TOP edge upward. The tray content is pinned to
-            // the input row and masks from its bottom, so nothing slides upward from
-            // below and the input row itself never moves.
+            // moving only the shell's TOP edge upward. Fix the tray at its natural
+            // height BEFORE the animated window: otherwise SwiftUI feeds the
+            // intermediate height into the tray's VStack, compressing the tiles /
+            // chips into each other and floating the input row's controls mid-shell
+            // while the height (or keyboard) is animating. The window stays clipped
+            // by the glass shell and simply uncovers the static tray from the bottom.
             integratedPlusTray
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(height: isPlusExpanded ? Self.trayHeight : 0, alignment: .bottom)
                 .clipped()
-                .opacity(isPlusExpanded ? 1 : 0)
                 .allowsHitTesting(isPlusExpanded)
                 .accessibilityHidden(!isPlusExpanded)
 
@@ -302,12 +305,20 @@ public struct ComposerIslandView: View {
             Button {
                 togglePlus()
             } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: UUSAYSize.icon16, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .rotationEffect(.degrees(isPlusExpanded ? 45 : 0))
-                    .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                    .contentShape(Circle())
+                // Cross-fade two glyphs instead of animating `rotationEffect`:
+                // rotating a transform layer inside the shell whose height is
+                // spring-animating makes SwiftUI double-apply the row's vertical
+                // offset, so the + visibly detaches and floats up into the tray.
+                ZStack {
+                    Image(systemName: "plus")
+                        .opacity(isPlusExpanded ? 0 : 1)
+                    Image(systemName: "xmark")
+                        .opacity(isPlusExpanded ? 1 : 0)
+                }
+                .font(.system(size: UUSAYSize.icon16, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isPlusExpanded ? "收起功能面板" : "展开附件与快捷功能")
@@ -357,11 +368,16 @@ public struct ComposerIslandView: View {
     // MARK: - Permission Chip (popover keeps focus & expanded controls stable)
 
     private var permissionChipSlot: some View {
+        // The slot reserves the final trailing space with the same spring as the
+        // row, but the chip itself is never clipped by the slot edge (clipping
+        // produced a hard green half-capsule cut while growing). It fades/scales
+        // from its own trailing anchor in place, matching the chip already being
+        // present when the focused island rises above the keyboard.
         permissionChip
             .fixedSize(horizontal: true, vertical: false)
-            .frame(width: showsExpandedControls ? permissionChipWidth : 0, alignment: .trailing)
-            .clipped()
+            .scaleEffect(showsExpandedControls ? 1 : 0.72, anchor: .trailing)
             .opacity(showsExpandedControls ? 1 : 0)
+            .frame(width: showsExpandedControls ? permissionChipWidth : 0, alignment: .trailing)
             .allowsHitTesting(showsExpandedControls)
             .accessibilityHidden(!showsExpandedControls)
             .padding(.trailing, showsExpandedControls ? UUSAYSpacing.xxs : 0)
@@ -392,6 +408,11 @@ public struct ComposerIslandView: View {
         .popover(isPresented: $permissionPickerPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
             permissionPopover
                 .presentationCompactAdaptation(.popover)
+                // iOS 26's default popover chrome is almost fully transparent and
+                // has no usable backdrop blur over the chat canvas, so the big
+                // empty-state title and messages bleed straight through the menu.
+                // Give the popover a real material surface so it stays readable.
+                .presentationBackground(.regularMaterial)
         }
         .accessibilityLabel("切换权限模式")
     }
