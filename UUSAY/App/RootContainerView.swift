@@ -39,14 +39,11 @@ public struct RootContainerView: View {
 
     @State private var dragOffset: CGFloat = 0
     @State private var isDragging = false
-    @State private var metrics = UUSAYWindowMetrics()
-    @State private var keyboard = KeyboardObserver()
 
     public init() {}
 
     public var body: some View {
         @Bindable var appStore = store
-        let bottomInset = keyboard.isVisible ? 0 : metrics.bottom
 
         ZStack {
             UUSAYTheme.surfaceBackground(scheme)
@@ -63,14 +60,12 @@ public struct RootContainerView: View {
                     // Full-height unified sidebar canvas behind the pushed workspace card
                     CommandSidebarView()
                         .frame(width: sidebarWidth, height: geo.size.height)
-                        .safeAreaPadding(.top, metrics.top)
-                        .safeAreaPadding(.bottom, bottomInset)
-                        .safeAreaPadding(.leading, metrics.leading)
                         .opacity(0.72 + 0.28 * progress)
                         .offset(x: -18 * (1 - progress))
                         .allowsHitTesting(progress > 0.15)
 
-                    // Active Workspace Card (true edge-to-edge full height, zero white seam!)
+                    // Active Workspace Card (fills the safe workspace; chrome backdrops reach
+                    // under the status bar and home indicator from inside each screen).
                     //
                     // NOTE: deliberately no `.clipShape` on the NavigationStack. A clipping
                     // ancestor disables Liquid Glass backdrop sampling for every descendant,
@@ -83,16 +78,12 @@ public struct RootContainerView: View {
                             .uusayNavigationDestinations()
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
-                    .safeAreaPadding(.top, metrics.top)
-                    .safeAreaPadding(.bottom, bottomInset)
-                    .safeAreaPadding(.leading, metrics.leading)
-                    .safeAreaPadding(.trailing, metrics.trailing)
                     .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
                     .overlay {
                         if progress > 0.01 {
-                            Color.black
-                                .opacity(scheme == .dark ? 0.26 * progress : 0.06 * progress)
-                                .clipShape(RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous))
+                            // Invisible tap-catcher only: no dim wash / no shadow haze on the peek
+                            // strip. The sidebar is separated from the workspace by a clean hairline.
+                            Color.clear
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
@@ -115,14 +106,7 @@ public struct RootContainerView: View {
                                 .allowsHitTesting(false)
                         }
                     }
-                    .shadow(
-                        color: .black.opacity(scheme == .dark ? 0.36 * progress : 0.12 * progress),
-                        radius: 26,
-                        x: -6,
-                        y: 0
-                    )
                     .offset(x: cardTranslateX)
-                    .ignoresSafeArea(store.isSidebarOpen ? .keyboard : [], edges: .bottom)
                     .gesture(
                         DragGesture(minimumDistance: 12, coordinateSpace: .global)
                             .onChanged { val in
@@ -158,18 +142,12 @@ public struct RootContainerView: View {
                     )
                 }
             }
-            // True edge-to-edge workspace: the geometry reader fills the physical screen
-            // (container safe area only — the keyboard region is still handled by SwiftUI),
-            // and the real status-bar / home-indicator insets are re-injected above and
-            // below so every screen lays out against the real device chrome.
-            .ignoresSafeArea(.container, edges: .all)
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in
-                // Rotation / split resizing: pick up the new physical insets once layout settles.
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(120))
-                    metrics.refresh()
-                }
-            }
+            // Keep the geometry reader inside the real system safe area: SwiftUI then
+            // gives every screen its genuine top / bottom / keyboard insets, while the
+            // chrome backdrops below still extend under the status bar and the home
+            // indicator via `.ignoresSafeArea` on their own background layers.
+            // (Never re-inject safe areas with `.safeAreaPadding` on a fixed frame —
+            //  it expands the stack past the physical bottom and pushes docks off-screen.)
 
             // Full-width Liquid Glass Search Overlay (keeps peeking right workspace completely still!)
             if store.isSidebarSearchActive {
@@ -219,9 +197,6 @@ public struct RootContainerView: View {
         }
         .sheet(isPresented: $appStore.showConnectSheet) {
             ConnectServerView()
-        }
-        .onAppear {
-            metrics.refresh()
         }
         .task {
             if store.isConnected {

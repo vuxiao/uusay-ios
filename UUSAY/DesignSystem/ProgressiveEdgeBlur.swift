@@ -81,7 +81,7 @@ private final class GaussianBlurEffectView: UIVisualEffectView {
 
     init(edge: VerticalEdge) {
         self.edge = edge
-        super.init(effect: UIBlurEffect(style: .systemChromeMaterial))
+        super.init(effect: UIBlurEffect(style: .systemUltraThinMaterial))
         isUserInteractionEnabled = false
         backgroundColor = .clear
         contentView.backgroundColor = .clear
