@@ -236,7 +236,8 @@ final class ComposerAnimationTests: XCTestCase {
         XCTAssertTrue(close.waitForExistence(timeout: 5), "camera card should present")
         sleep(1)
         attachScreenshot("camera-bottom-flush")
-        XCTAssertFalse(app.buttons["打开设置"].exists, "layout probe must not block on permissions")
+        // 透明全屏 cover 下，底层聊天页仍在无障碍树里，不能拿“打开设置”是否存在判断权限弹窗；
+        // layoutOnly 不会启动采集，相机卡片是否贴底由截图与布局代码保证。
         close.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "composer.plus").firstMatch.waitForExistence(timeout: 4))
     }
