@@ -2,6 +2,7 @@ import AVFoundation
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Half-Screen Camera
 
@@ -235,97 +236,81 @@ final class CameraHalfController: NSObject, ObservableObject, AVCapturePhotoCapt
 /// Inline PhotosPicker embedded in a custom half-height sheet. The picker's own
 /// navigation accessory is hidden so the sheet detent, rounded corners, close
 /// button, and zoom transition all belong to our presentation.
-struct PhotosHalfSheetView: View {
+/// Apple's own out-of-process Photos picker (`PHPickerViewController`) hosted
+/// in a half-height sheet. This is the only way to get the genuine system
+/// search / albums / Cancel / Add UI, the system privacy onboarding, Photos
+/// Face ID unlocking, and a real confirmation step. The previous inline
+/// PhotosPicker hid the native bars and disabled selection actions while
+/// keeping the non-continuous selection behavior, so the binding never
+/// received taps (and the custom Add button stayed unavailable).
+struct NativePhotoPickerSheet: UIViewControllerRepresentable {
     let onPick: ([PendingAttachment]) -> Void
+    let onClose: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-    @State private var selection: [PhotosPickerItem] = []
-    @State private var isLoading = false
-
-    var body: some View {
-        ZStack {
-            UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Button("取消") {
-                        dismiss()
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-
-                    Spacer()
-
-                    Text("选择照片")
-                        .font(.headline)
-
-                    Spacer()
-
-                    Button {
-                        Task { await loadSelection() }
-                    } label: {
-                        if isLoading {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Text(selection.isEmpty ? "添加" : "添加(\(selection.count))")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                    }
-                    .disabled(selection.isEmpty || isLoading)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
-                .padding(.bottom, 10)
-
-                PhotosPicker(
-                    selection: $selection,
-                    maxSelectionCount: 10,
-                    selectionBehavior: .default,
-                    matching: .images
-                ) {
-                    Text("选择照片")
-                }
-                .photosPickerStyle(.inline)
-                .photosPickerAccessoryVisibility(.hidden, edges: .all)
-                .photosPickerDisabledCapabilities(.selectionActions)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-
-            if isLoading {
-                Color.black.opacity(0.12)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(true)
-                VStack(spacing: 10) {
-                    ProgressView()
-                    Text("正在处理照片…")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            }
-        }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
     }
 
-    private func loadSelection() async {
-        guard !selection.isEmpty, !isLoading else { return }
-        isLoading = true
-        var results: [PendingAttachment] = []
-        for (index, item) in selection.enumerated() {
-            guard let raw = try? await item.loadTransferable(type: Data.self) else { continue }
-            let data = UIImage(data: raw)?.uusayJPEGData() ?? raw
-            let name = "img_\(Int(Date().timeIntervalSince1970))_\(index)_\(Int.random(in: 100...999)).jpg"
-            results.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.filter = .images
+        config.selectionLimit = 10
+        config.preferredAssetRepresentationMode = .current
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        var parent: NativePhotoPickerSheet
+
+        init(_ parent: NativePhotoPickerSheet) {
+            self.parent = parent
         }
-        isLoading = false
-        if results.isEmpty {
-            selection = []
-        } else {
-            onPick(results)
-            dismiss()
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            let onPick = parent.onPick
+            let onClose = parent.onClose
+            // Close immediately so the sheet dismisses exactly when the user taps
+            // the native Add/Cancel button; providers can still load afterwards.
+            onClose()
+            guard !results.isEmpty else { return }
+            let providers = results.map(\.itemProvider)
+            Task { @MainActor in
+                var attachments: [PendingAttachment] = []
+                for (index, provider) in providers.enumerated() {
+                    guard let raw = await Self.loadImageData(from: provider) else { continue }
+                    let data = UIImage(data: raw)?.uusayJPEGData() ?? raw
+                    guard !data.isEmpty else { continue }
+                    let name = "img_\(Int(Date().timeIntervalSince1970))_\(index)_\(Int.random(in: 100...999)).jpg"
+                    attachments.append(PendingAttachment(
+                        filename: name,
+                        data: data,
+                        isImage: true,
+                        mimeType: "image/jpeg"
+                    ))
+                }
+                if !attachments.isEmpty {
+                    onPick(attachments)
+                }
+            }
+        }
+
+        private static func loadImageData(from provider: NSItemProvider) async -> Data? {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+                guard provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    continuation.resume(returning: data)
+                }
+            }
         }
     }
 }

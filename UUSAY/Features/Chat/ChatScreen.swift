@@ -5,11 +5,12 @@ public struct ChatScreen: View {
     @Environment(\.colorScheme) private var scheme
 
     @FocusState private var isInputFocused: Bool
-    @State private var composerHeight: CGFloat = 68
-    @State private var topBarHeight: CGFloat = 56
     @State private var isPlusExpanded = false
     @State private var showScrollOrb = false
-    @State private var scrollToBottomToken = 0
+    @State private var isFollowingBottom = true
+    @State private var isUserScrolling = false
+    @State private var lastScrollDistance: CGFloat = 0
+    @State private var scrollPosition = ScrollPosition(edge: .bottom)
     @State private var showSessionFilesSheet = false
     @State private var showRenameAlert = false
     @State private var renameText = ""
@@ -22,8 +23,6 @@ public struct ChatScreen: View {
         let chat = store.chat
 
         ZStack(alignment: .top) {
-            // No opaque square background here: RootContainerView's rounded card is the
-            // single surface owner, so the sidebar corner can never leak a white square.
             AuroraThinkingWash(
                 active: chat.isThinkingPhase || chat.isStreaming,
                 mode: store.autonomyMode,
@@ -40,37 +39,11 @@ public struct ChatScreen: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 } else {
-                    ChatMessageListRepresentable(
-                        store: store,
-                        messages: chat.messages,
-                        sessionId: chat.sessionId,
-                        topInset: topBarHeight + 10,
-                        bottomInset: composerHeight + 10,
-                        scrollToBottomToken: scrollToBottomToken,
-                        callbacks: messageCallbacks,
-                        onScrolledUpChange: { scrolledUp in
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                showScrollOrb = scrolledUp
-                            }
-                        }
-                    )
-                    .onTapGesture {
-                        if isPlusExpanded {
-                            withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
-                                isPlusExpanded = false
-                            }
-                        }
-                        isInputFocused = false
-                    }
+                    messageScrollView(chat: chat)
                 }
             }
             .safeAreaBar(edge: .top) {
                 floatingTopBar
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        if height > 20, abs(height - topBarHeight) > 0.5 {
-                            topBarHeight = height
-                        }
-                    }
             }
             .safeAreaBar(edge: .bottom) {
                 bottomChrome
@@ -79,14 +52,18 @@ public struct ChatScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: chat.sessionId) { _, _ in
             showScrollOrb = false
+            resetScrollForNewConversation()
             if isPlusExpanded {
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+                withAnimation(.snappy(duration: 0.26, extraBounce: 0.02)) {
                     isPlusExpanded = false
                 }
             }
         }
         .onChange(of: chat.messages.isEmpty) { _, isEmpty in
-            if isEmpty { showScrollOrb = false }
+            if isEmpty {
+                showScrollOrb = false
+                isFollowingBottom = true
+            }
         }
         .sheet(isPresented: $showSessionFilesSheet) {
             NavigationStack {
@@ -145,38 +122,120 @@ public struct ChatScreen: View {
         }
     }
 
-    private var messageCallbacks: ChatMessageListCallbacks {
-        ChatMessageListCallbacks(
-            onToggleWork: { messageId in
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                    store.chat.toggleWorkExpanded(messageId: messageId)
+    // MARK: - Message Scroll (non-lazy exact height + edge ScrollPosition)
+
+    private func messageScrollView(chat: ChatViewModel) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                ForEach(chat.messages) { msg in
+                    MessageRowView(
+                        message: msg,
+                        onToggleWork: {
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                                store.chat.toggleWorkExpanded(messageId: msg.id)
+                            }
+                        },
+                        onEditUserMessage: {
+                            HapticsEngine.button(store.prefs, style: .light)
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                store.chat.beginEditing(messageId: msg.id)
+                            }
+                            isInputFocused = true
+                        },
+                        onQuoteText: { selected in
+                            HapticsEngine.button(store.prefs, style: .light)
+                            let quoteBlock = selected
+                                .components(separatedBy: "\n")
+                                .prefix(6)
+                                .map { "> \($0)" }
+                                .joined(separator: "\n")
+                            let cur = store.chat.inputText
+                            store.chat.inputText = cur.isEmpty ? "\(quoteBlock)\n\n" : "\(cur)\n\(quoteBlock)\n\n"
+                            isInputFocused = true
+                        },
+                        onFork: {
+                            Task { await store.chat.forkAt(messageId: msg.id, store: store) }
+                        },
+                        onRetry: {
+                            Task { await store.chat.retryTurn(messageId: msg.id, store: store) }
+                        }
+                    )
                 }
-            },
-            onEditUserMessage: { messageId in
-                HapticsEngine.button(store.prefs, style: .light)
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                    store.chat.beginEditing(messageId: messageId)
-                }
-                isInputFocused = true
-            },
-            onQuoteText: { selected in
-                HapticsEngine.button(store.prefs, style: .light)
-                let quoteBlock = selected
-                    .components(separatedBy: "\n")
-                    .prefix(6)
-                    .map { "> \($0)" }
-                    .joined(separator: "\n")
-                let cur = store.chat.inputText
-                store.chat.inputText = cur.isEmpty ? "\(quoteBlock)\n\n" : "\(cur)\n\(quoteBlock)\n\n"
-                isInputFocused = true
-            },
-            onFork: { messageId in
-                Task { await store.chat.forkAt(messageId: messageId, store: store) }
-            },
-            onRetry: { messageId in
-                Task { await store.chat.retryTurn(messageId: messageId, store: store) }
+                Color.clear.frame(height: 1)
             }
-        )
+            .padding(.horizontal, UUSAYTheme.screenSideMargin)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+        }
+        .defaultScrollAnchor(.bottom)
+        .scrollPosition($scrollPosition)
+        .scrollDismissesKeyboard(.interactively)
+        .scrollEdgeEffectStyle(.soft, for: .all)
+        .onScrollPhaseChange { _, newPhase in
+            switch newPhase {
+            case .tracking, .interacting, .decelerating:
+                isUserScrolling = true
+            case .idle:
+                isUserScrolling = false
+                if !isFollowingBottom, lastScrollDistance <= 28, !store.chat.messages.isEmpty {
+                    followBottom(animated: false)
+                }
+            default:
+                break
+            }
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { geo in
+            let visibleBottom = geo.contentOffset.y + geo.containerSize.height - geo.contentInsets.bottom
+            return max(0, geo.contentSize.height - visibleBottom)
+        } action: { _, distance in
+            lastScrollDistance = distance
+            guard isUserScrolling, !store.chat.messages.isEmpty else { return }
+            if distance <= 28 {
+                showScrollOrb = false
+                if !isFollowingBottom {
+                    followBottom(animated: false)
+                }
+            } else if distance > 56 {
+                if isFollowingBottom { isFollowingBottom = false }
+                if !showScrollOrb {
+                    withAnimation(.snappy(duration: 0.2)) { showScrollOrb = true }
+                }
+            }
+        }
+        .onChange(of: chat.messages.count) { oldCount, newCount in
+            if newCount > oldCount {
+                // A new turn (user + assistant placeholder) was appended: always follow it.
+                followBottom(animated: false)
+            } else if newCount == 0 {
+                showScrollOrb = false
+                isFollowingBottom = true
+            }
+        }
+    }
+
+    private func followBottom(animated: Bool) {
+        isFollowingBottom = true
+        showScrollOrb = false
+        lastScrollDistance = 0
+        if animated {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                scrollPosition.scrollTo(edge: .bottom)
+            }
+        } else {
+            scrollPosition.scrollTo(edge: .bottom)
+        }
+    }
+
+    private func resetScrollForNewConversation() {
+        isFollowingBottom = true
+        isUserScrolling = false
+        showScrollOrb = false
+        lastScrollDistance = 0
+        scrollPosition = ScrollPosition(edge: .bottom)
+        Task { @MainActor in
+            await Task.yield()
+            scrollPosition = ScrollPosition(edge: .bottom)
+        }
     }
 
     private var loadingSessionView: some View {
@@ -190,20 +249,14 @@ public struct ChatScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Bottom Safe-Area Inset Chrome (scroll orb overlay + composer)
+    // MARK: - Bottom Safe-Area Inset Chrome (scroll orb overlay + compact composer)
 
     private var bottomChrome: some View {
         ComposerIslandView(isInputFocused: $isInputFocused, isPlusExpanded: $isPlusExpanded)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-                if newHeight > 32, abs(newHeight - composerHeight) > 1 {
-                    composerHeight = newHeight
-                }
-            }
             .overlay(alignment: .top) {
                 if showScrollOrb && !store.chat.messages.isEmpty {
                     Button {
-                        showScrollOrb = false
-                        scrollToBottomToken &+= 1
+                        followBottom(animated: true)
                     } label: {
                         Image(systemName: "arrow.down")
                             .font(.system(size: 15, weight: .semibold))

@@ -21,7 +21,6 @@ public struct ComposerIslandView: View {
     @FocusState.Binding var isInputFocused: Bool
     @Binding var isPlusExpanded: Bool
 
-    @Namespace private var glassNS
     @Namespace private var mediaNS
     @State private var showCamera = false
     @State private var showPhotosSheet = false
@@ -66,36 +65,35 @@ public struct ComposerIslandView: View {
     public var body: some View {
         @Bindable var chat = store.chat
 
-        GlassEffectContainer(spacing: 10) {
-            VStack(alignment: .leading, spacing: 0) {
-                // Integrated Doubao-style Edit Banner
-                if chat.isEditing {
-                    editBanner
-                }
-
-                // Natural-height `+` tray: inserted only while expanded, so no geometry
-                // measurement writes back into layout and the shell cannot oscillate.
-                if isPlusExpanded {
-                    integratedPlusTray
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                }
-
-                // Attachment Thumbnail Preview Strip
-                if !chat.attachments.isEmpty {
-                    attachmentStrip
-                        .padding(.top, 6)
-                        .padding(.bottom, 8)
-                }
-
-                // The single permanent input row: normal ↔ voice recording stays inside this same row.
-                inputRow
+        VStack(alignment: .leading, spacing: 0) {
+            // Integrated Doubao-style Edit Banner
+            if chat.isEditing {
+                editBanner
             }
-            .animation(Self.contentSpring, value: showsExpandedControls)
-            .animation(Self.contentSpring, value: chat.attachments.count)
-            .uusayGlassRect(cornerRadius: Self.shellRadius, interactive: false)
-            .glassEffectID("composer-shell", in: glassNS)
+
+            // The `+` tray is part of the same shell, revealed in place above the
+            // input row. No separate GlassEffectContainer/morph namespace: the
+            // glass background is a plain background of this VStack, so its shape
+            // always equals the laid-out content frame.
+            if isPlusExpanded {
+                integratedPlusTray
+                    .transition(.opacity)
+            }
+
+            // Attachment Thumbnail Preview Strip
+            if !chat.attachments.isEmpty {
+                attachmentStrip
+                    .padding(.top, 6)
+                    .padding(.bottom, 8)
+            }
+
+            // The single permanent input row: normal ↔ voice recording stays inside this same row.
+            inputRow
         }
-        .padding(.horizontal, 12)
+        .animation(Self.contentSpring, value: showsExpandedControls)
+        .animation(Self.contentSpring, value: chat.attachments.count)
+        .uusayGlassRect(cornerRadius: Self.shellRadius, interactive: false)
+        .padding(.horizontal, showsExpandedControls ? 12 : 44)
         .padding(.top, 4)
         .padding(.bottom, 6)
         .onChange(of: store.voice.autoCommittedText) { _, autoText in
@@ -126,12 +124,17 @@ public struct ComposerIslandView: View {
             .navigationTransition(.zoom(sourceID: "camera-entry", in: mediaNS))
         }
         .sheet(isPresented: $showPhotosSheet, onDismiss: { closePlus() }) {
-            PhotosHalfSheetView { attachments in
-                store.chat.attachments.append(contentsOf: attachments)
-            }
-            .presentationDetents([.fraction(0.72), .large], selection: $photosDetent)
+            NativePhotoPickerSheet(
+                onPick: { attachments in
+                    store.chat.attachments.append(contentsOf: attachments)
+                },
+                onClose: {
+                    showPhotosSheet = false
+                }
+            )
+            .presentationDetents([.fraction(0.75), .large], selection: $photosDetent)
             .presentationCornerRadius(40)
-            .presentationDragIndicator(.hidden)
+            .presentationDragIndicator(.visible)
             .navigationTransition(.zoom(sourceID: "photos-entry", in: mediaNS))
         }
         .fullScreenCover(isPresented: $showScanner) {
