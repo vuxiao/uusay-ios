@@ -112,12 +112,13 @@ public struct ChatScreen: View {
                 bottomChrome
             }
 
-            // Top bar is pinned to the real window safe-area inset instead of a
-            // safeAreaBar inside the keyboard-ignored subtree. iOS 26/27 otherwise
-            // lifts that bar by the status-bar inset as soon as the keyboard shows.
+            // Top bar is a plain top-aligned overlay instead of a safeAreaBar
+            // inside the keyboard-ignored subtree: the ZStack itself already
+            // starts at the status-bar inset, and keeping the bar out of
+            // safeAreaBar stops iOS 26/27 from lifting it when the keyboard shows.
             floatingTopBar
-                .padding(.top, topSafeAreaInset)
                 .frame(maxWidth: .infinity, alignment: .top)
+                .zIndex(31)
 
             // The orb must live in the full-screen layer, not inside the bottom
             // safe-area bar: the bar's hosting container clips touches that fall
@@ -147,16 +148,6 @@ public struct ChatScreen: View {
                 }
             }
         }
-    }
-
-    /// Real status-bar inset from the window, independent of SwiftUI's
-    /// keyboard-adjusted safe area. Keeps the top bar on one fixed baseline.
-    private var topSafeAreaInset: CGFloat {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)?
-            .safeAreaInsets.top ?? 54
     }
 
     // MARK: - Bottom Safe-Area Bar (composer + measured frame for floating orb)

@@ -12,29 +12,29 @@ public struct AppearanceSettingsView: View {
         @Bindable var prefs = store.prefs
 
         UUSAYUnifiedPage(title: "外观", leadingMode: .back) {
-            HStack(spacing: 10) {
+            HStack(spacing: UUSAYSpacing.sm) {
                 ForEach(AppearanceMode.allCases) { mode in
                     let selected = prefs.appearanceMode == mode
                     Button {
                         HapticsEngine.button(prefs, style: .soft)
                         prefs.appearanceMode = mode
                     } label: {
-                        VStack(spacing: 10) {
+                        VStack(spacing: UUSAYSpacing.sm) {
                             Image(systemName: mode.symbolName)
                                 .font(.system(size: 20, weight: .medium))
                             Text(mode.title)
-                                .font(.caption.weight(.medium))
+                                .font(.footnote.weight(.medium))
                         }
                         .foregroundStyle(selected ? .primary : .secondary)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 86)
+                        .frame(height: 88)
                         .background(
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            RoundedRectangle(cornerRadius: UUSAYRadius.lg, style: .continuous)
                                 .fill(selected ? UUSAYTheme.cardBackground(scheme) : UUSAYTheme.subtleFill(scheme))
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .strokeBorder(selected ? Color.primary : UUSAYTheme.cardStroke(scheme), lineWidth: selected ? 1.6 : 0.75)
+                            RoundedRectangle(cornerRadius: UUSAYRadius.lg, style: .continuous)
+                                .strokeBorder(selected ? Color.primary : UUSAYTheme.cardStroke(scheme), lineWidth: selected ? 1.5 : 0.75)
                         )
                     }
                     .buttonStyle(.plain)
@@ -54,8 +54,8 @@ public struct AppearanceSettingsView: View {
                     .labelsHidden()
                     .tint(.secondary)
                 }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 50)
+                .padding(.horizontal, UUSAYSpacing.md)
+                .frame(minHeight: UUSAYSpacing.hud)
 
                 UUSAYCardDivider()
 
@@ -64,26 +64,26 @@ public struct AppearanceSettingsView: View {
                         .font(.body)
                 }
                 .tint(prefs.accentTheme.color)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                .padding(.horizontal, UUSAYSpacing.md)
+                .padding(.vertical, UUSAYSpacing.sm)
             }
 
             UUSAYCardGroup("文本大小") {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: UUSAYSpacing.md) {
                     HStack(spacing: 12) {
-                        Text("小").font(.caption).foregroundStyle(.secondary)
+                        Text("小").font(.footnote).foregroundStyle(UUSAYTheme.secondaryText(scheme))
                         Slider(value: $prefs.textScale, in: 0.85...1.30, step: 0.05)
                             .tint(prefs.accentTheme.color)
-                        Text("大").font(.title3).foregroundStyle(.secondary)
+                        Text("大").font(.title3).foregroundStyle(UUSAYTheme.secondaryText(scheme))
                     }
 
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: UUSAYSpacing.sm) {
                         HStack {
                             Spacer()
                             Text("帮我检查服务器内存。")
                                 .font(.system(size: 16 * prefs.textScale))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
+                                .padding(.horizontal, UUSAYSpacing.sm)
+                                .padding(.vertical, UUSAYSpacing.xs)
                                 .background(
                                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                                         .fill(UUSAYTheme.subtleFill(scheme))
@@ -93,13 +93,13 @@ public struct AppearanceSettingsView: View {
                             .font(.system(size: 16 * prefs.textScale))
                             .lineSpacing(3)
                     }
-                    .padding(14)
+                    .padding(UUSAYSpacing.md)
                     .background(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        RoundedRectangle(cornerRadius: UUSAYRadius.md, style: .continuous)
                             .fill(UUSAYTheme.subtleFill(scheme).opacity(0.65))
                     )
                 }
-                .padding(16)
+                .padding(UUSAYSpacing.md)
             }
         }
     }
@@ -117,17 +117,17 @@ public struct ChatBehaviorSettingsView: View {
         @Bindable var prefs = store.prefs
 
         UUSAYUnifiedPage(title: "对话", leadingMode: .back) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: UUSAYSpacing.xs) {
                 UUSAYSectionLabel("对话风格")
-                HStack(spacing: 10) {
+                HStack(spacing: UUSAYSpacing.sm) {
                     ForEach(ChatDisplayStyle.allCases) { style in
                         let selected = prefs.chatStyle == style
                         Button {
                             HapticsEngine.button(prefs, style: .soft)
                             prefs.chatStyle = style
                         } label: {
-                            VStack(alignment: .leading, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: UUSAYSpacing.sm) {
+                                VStack(alignment: .leading, spacing: UUSAYSpacing.xs) {
                                     RoundedRectangle(cornerRadius: 8)
                                         .fill(style == .bubbles ? UUSAYTheme.subtleFill(scheme) : Color.clear)
                                         .frame(width: 96, height: 18)
@@ -143,10 +143,10 @@ public struct ChatBehaviorSettingsView: View {
                                         .frame(width: 82, height: 18)
                                         .overlay(Capsule().fill(Color.primary.opacity(0.45)).frame(width: 64, height: 4))
                                 }
-                                .padding(10)
+                                .padding(UUSAYSpacing.sm)
                                 .frame(maxWidth: .infinity)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    RoundedRectangle(cornerRadius: UUSAYRadius.sm, style: .continuous)
                                         .fill(UUSAYTheme.subtleFill(scheme).opacity(0.65))
                                 )
 
@@ -159,14 +159,14 @@ public struct ChatBehaviorSettingsView: View {
                                         .foregroundStyle(selected ? Color.primary : Color.secondary)
                                 }
                             }
-                            .padding(12)
+                            .padding(UUSAYSpacing.md)
                             .background(
-                                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                RoundedRectangle(cornerRadius: UUSAYRadius.lg, style: .continuous)
                                     .fill(UUSAYTheme.cardBackground(scheme))
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                    .strokeBorder(selected ? Color.primary : UUSAYTheme.cardStroke(scheme), lineWidth: selected ? 1.6 : 0.75)
+                                RoundedRectangle(cornerRadius: UUSAYRadius.lg, style: .continuous)
+                                    .strokeBorder(selected ? Color.primary : UUSAYTheme.cardStroke(scheme), lineWidth: selected ? 1.5 : 0.75)
                             )
                         }
                         .buttonStyle(.plain)
@@ -179,13 +179,13 @@ public struct ChatBehaviorSettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("发送后收起键盘").font(.body)
                         Text("关闭时方便连续发指令不断节奏")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.footnote)
+                            .foregroundStyle(UUSAYTheme.secondaryText(scheme))
                     }
                 }
                 .tint(prefs.accentTheme.color)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.horizontal, UUSAYSpacing.md)
+                .padding(.vertical, UUSAYSpacing.sm)
             }
 
             UUSAYCardGroup("回复") {
@@ -193,13 +193,13 @@ public struct ChatBehaviorSettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("流式逐字显示").font(.body)
                         Text("边生成边显示，关闭则整段完成后一次性呈现")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.footnote)
+                            .foregroundStyle(UUSAYTheme.secondaryText(scheme))
                     }
                 }
                 .tint(prefs.accentTheme.color)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.horizontal, UUSAYSpacing.md)
+                .padding(.vertical, UUSAYSpacing.sm)
             }
 
             UUSAYCardGroup("新对话默认显示") {
@@ -218,7 +218,7 @@ public struct ChatBehaviorSettingsView: View {
         Toggle(title, isOn: isOn)
             .font(.body)
             .tint(store.prefs.accentTheme.color)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, UUSAYSpacing.md)
             .padding(.vertical, 11)
     }
 }
@@ -240,27 +240,27 @@ public struct HapticsSettingsView: View {
                         .font(.body)
                 }
                 .tint(prefs.accentTheme.color)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 11)
+                .padding(.horizontal, UUSAYSpacing.md)
+                .padding(.vertical, UUSAYSpacing.sm)
             }
 
             if prefs.hapticsEnabled {
                 UUSAYCardGroup("何时触发震动") {
                     Toggle("打开侧边栏", isOn: $prefs.hapticSidebar)
                         .tint(prefs.accentTheme.color)
-                        .padding(.horizontal, 16).padding(.vertical, 11)
+                        .padding(.horizontal, UUSAYSpacing.md).padding(.vertical, UUSAYSpacing.sm)
                     UUSAYCardDivider()
                     Toggle("按下按钮", isOn: $prefs.hapticButtons)
                         .tint(prefs.accentTheme.color)
-                        .padding(.horizontal, 16).padding(.vertical, 11)
+                        .padding(.horizontal, UUSAYSpacing.md).padding(.vertical, UUSAYSpacing.sm)
                     UUSAYCardDivider()
                     Toggle("助手完成回复", isOn: $prefs.hapticReplies)
                         .tint(prefs.accentTheme.color)
-                        .padding(.horizontal, 16).padding(.vertical, 11)
+                        .padding(.horizontal, UUSAYSpacing.md).padding(.vertical, UUSAYSpacing.sm)
                     UUSAYCardDivider()
                     Toggle("语音模式", isOn: $prefs.hapticVoice)
                         .tint(prefs.accentTheme.color)
-                        .padding(.horizontal, 16).padding(.vertical, 11)
+                        .padding(.horizontal, UUSAYSpacing.md).padding(.vertical, UUSAYSpacing.sm)
                 }
             }
         }
@@ -290,8 +290,8 @@ public struct VoiceSettingsView: View {
                     .labelsHidden()
                     .tint(.secondary)
                 }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 50)
+                .padding(.horizontal, UUSAYSpacing.md)
+                .frame(minHeight: UUSAYSpacing.hud)
 
                 UUSAYCardDivider()
 
@@ -299,13 +299,13 @@ public struct VoiceSettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("说完自动发送").font(.body)
                         Text("关闭时将识别文字填入输入框方便检查修改")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.footnote)
+                            .foregroundStyle(UUSAYTheme.secondaryText(scheme))
                     }
                 }
                 .tint(prefs.accentTheme.color)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.horizontal, UUSAYSpacing.md)
+                .padding(.vertical, UUSAYSpacing.sm)
             }
         }
     }
@@ -326,8 +326,8 @@ public struct SecuritySettingsView: View {
                 Toggle("打开应用时需要面容 ID 或密码", isOn: $prefs.faceIDLockEnabled)
                     .font(.body)
                     .tint(prefs.accentTheme.color)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, UUSAYSpacing.md)
+                    .padding(.vertical, UUSAYSpacing.sm)
             }
             .onChange(of: prefs.faceIDLockEnabled) { _, enabled in
                 // 设备没有设置锁屏密码时无法评估 deviceOwnerAuthentication，不允许开启假锁。
@@ -364,7 +364,7 @@ public struct StorageSettingsView: View {
                         .font(.body.weight(.medium))
                         .foregroundStyle(.red)
                         .frame(maxWidth: .infinity)
-                        .frame(minHeight: 50)
+                        .frame(minHeight: UUSAYSpacing.hud)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
