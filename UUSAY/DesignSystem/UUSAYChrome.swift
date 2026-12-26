@@ -73,6 +73,7 @@ public enum UUSAYLeadingMode {
 public struct UUSAYUnifiedHeaderBar<Trailing: View>: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @State private var trailingWidth: CGFloat = 0
 
     let title: String
     let leadingMode: UUSAYLeadingMode
@@ -95,12 +96,22 @@ public struct UUSAYUnifiedHeaderBar<Trailing: View>: View {
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .padding(.horizontal, 64)
+                    // 标题始终几何居中；右侧按钮较多时（如文件编辑器）按实测宽度让出空间，避免叠字。
+                    .padding(.horizontal, max(64, trailingWidth + 24))
 
                 HStack(spacing: 10) {
                     leadingButton
                     Spacer(minLength: 8)
-                    trailing()
+                    HStack(spacing: 6) {
+                        trailing()
+                    }
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.width
+                    } action: { newWidth in
+                        if abs(newWidth - trailingWidth) > 0.5 {
+                            trailingWidth = newWidth
+                        }
+                    }
                 }
             }
             .frame(minHeight: 44)
@@ -224,8 +235,6 @@ public struct UUSAYUnifiedPage<Trailing: View, Content: View>: View {
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectStyle(.soft, for: .bottom)
-            .contentMargins(.top, 8, for: .scrollContent)
-            .contentMargins(.bottom, 16, for: .scrollContent)
             .ignoresSafeArea(.container, edges: .top)
             .safeAreaInset(edge: .top, spacing: 0) {
                 UUSAYUnifiedHeaderBar(title: title, leadingMode: leadingMode, trailing: trailing)

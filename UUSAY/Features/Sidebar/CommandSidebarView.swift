@@ -165,8 +165,6 @@ public struct CommandSidebarView: View {
             .scrollIndicators(.hidden)
             .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectStyle(.soft, for: .bottom)
-            .contentMargins(.top, 8, for: .scrollContent)
-            .contentMargins(.bottom, 12, for: .scrollContent)
             .refreshable {
                 await store.refreshAll()
             }
@@ -523,7 +521,7 @@ public struct SidebarSearchOverlay: View {
 
                         if matchedWorkspaces.isEmpty && matchedSessions.isEmpty {
                             ContentUnavailableView("未找到匹配结果", systemImage: "magnifyingglass", description: Text("换个关键词试试。"))
-                                .padding(.top, 60)
+                                .padding(.top, 24)
                         }
                     }
                     .padding(.horizontal, 16)

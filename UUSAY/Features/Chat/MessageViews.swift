@@ -292,7 +292,7 @@ public struct MessageRowView: View {
     }
 
     private var footerActions: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 2) {
             Button {
                 UIPasteboard.general.string = message.content
                 HapticsEngine.button(store.prefs, style: .light)
@@ -301,7 +301,8 @@ public struct MessageRowView: View {
                 Image(systemName: "doc.on.doc")
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 40, height: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("复制回复")
@@ -310,7 +311,8 @@ public struct MessageRowView: View {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 40, height: 36)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("分享回复")
 
@@ -322,7 +324,8 @@ public struct MessageRowView: View {
                 Image(systemName: "speaker.wave.2")
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 40, height: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("朗读")
@@ -343,10 +346,12 @@ public struct MessageRowView: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 40, height: 36)
+                    .contentShape(Rectangle())
             }
         }
-        .padding(.top, 2)
+        .padding(.top, 0)
+        .padding(.leading, -8)
     }
 }
 
@@ -380,6 +385,8 @@ private struct SubagentCardView: View {
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(.secondary)
                 }
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
@@ -460,9 +467,10 @@ public struct InlineApprovalCardView: View {
                         Text("允许一次")
                             .font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity)
-                            .frame(minHeight: 36)
+                            .frame(minHeight: 44)
                             .background(Capsule().fill(store.prefs.accentTheme.color))
                             .foregroundStyle(.white)
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
 
@@ -472,9 +480,10 @@ public struct InlineApprovalCardView: View {
                         Text("本对话始终")
                             .font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity)
-                            .frame(minHeight: 36)
+                            .frame(minHeight: 44)
                             .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
                             .foregroundStyle(.primary)
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
 
@@ -484,9 +493,10 @@ public struct InlineApprovalCardView: View {
                         Text("拒绝")
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 14)
-                            .frame(minHeight: 36)
+                            .frame(minHeight: 44)
                             .background(Capsule().fill(Color.red.opacity(0.12)))
                             .foregroundStyle(.red)
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -619,6 +629,9 @@ public struct AdaptiveCodeBlockView: View {
                     Label("复制", systemImage: "doc.on.doc")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -654,12 +667,18 @@ private struct MarkdownTableView: View {
     let headers: [String]
     let rows: [[String]]
 
+    /// 以表头和所有行里最长的列数为准补齐：旧实现只按 headers.count 遍历列，
+    /// 行里多出来的单元格会被静默丢弃。
+    private var columnCount: Int {
+        max(headers.count, rows.map(\.count).max() ?? 0)
+    }
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 16) {
-                    ForEach(Array(headers.enumerated()), id: \.offset) { _, h in
-                        Text(h)
+                    ForEach(0..<columnCount, id: \.self) { cIdx in
+                        Text(cIdx < headers.count ? headers[cIdx] : "")
                             .font(.subheadline.weight(.semibold))
                             .frame(minWidth: 88, alignment: .leading)
                     }
@@ -668,7 +687,7 @@ private struct MarkdownTableView: View {
                 Divider()
                 ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
                     HStack(spacing: 16) {
-                        ForEach(Array(headers.indices), id: \.self) { cIdx in
+                        ForEach(0..<columnCount, id: \.self) { cIdx in
                             Text(cIdx < row.count ? row[cIdx] : "")
                                 .font(.subheadline)
                                 .foregroundStyle(.primary)

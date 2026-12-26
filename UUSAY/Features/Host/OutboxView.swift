@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct OutboxView: View {
     @Environment(AppStore.self) private var store
+    @State private var pendingRollback: OutboxItemDTO?
 
     public init() {}
 
@@ -16,7 +17,7 @@ public struct OutboxView: View {
         ) {
             if pending.isEmpty && history.isEmpty {
                 ContentUnavailableView("暂无待办确认", systemImage: "checkmark.shield", description: Text("助手发起高危修改前，会在这里等待你亲自确认。"))
-                    .padding(.top, 60)
+                    .padding(.top, 24)
             }
 
             if !pending.isEmpty {
@@ -40,10 +41,12 @@ public struct OutboxView: View {
                             }
                             if item.status == "committed" && item.isReversible {
                                 Button("撤销这次操作") {
-                                    Task { await rollback(item) }
+                                    pendingRollback = item
                                 }
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.orange)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
                             }
                         }
                         .padding(.horizontal, 16)
@@ -56,6 +59,24 @@ public struct OutboxView: View {
             }
         }
         .task { await store.refreshOutboxOnly() }
+        .confirmationDialog(
+            "撤销这次已执行的操作？",
+            isPresented: Binding(
+                get: { pendingRollback != nil },
+                set: { if !$0 { pendingRollback = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("撤销操作", role: .destructive) {
+                if let item = pendingRollback {
+                    pendingRollback = nil
+                    Task { await rollback(item) }
+                }
+            }
+            Button("取消", role: .cancel) { pendingRollback = nil }
+        } message: {
+            Text((pendingRollback?.reason.isEmpty == false) ? (pendingRollback?.reason ?? "") : "将根据备份恢复这次操作改动过的内容。")
+        }
     }
 
     private func rollback(_ item: OutboxItemDTO) async {

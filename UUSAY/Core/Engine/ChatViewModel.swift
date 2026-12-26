@@ -120,6 +120,8 @@ public final class ChatViewModel {
     private var turnStartedAt: Date?
     /// 标识当前进行中的回合，用于丢弃上一轮迟到收尾对全局状态的覆盖。
     private var activeTurnId: UUID?
+    /// 会话加载代数：快速连点不同会话时，只接受最后一次加载的结果。
+    private var loadGeneration = 0
 
     public init() {}
 
@@ -133,6 +135,7 @@ public final class ChatViewModel {
 
     public func resetDraft(prefs: PreferencesStore) {
         stopStreaming(api: nil)
+        loadGeneration &+= 1
         sessionId = nil
         sessionTitle = "新对话"
         messages = []
@@ -160,8 +163,13 @@ public final class ChatViewModel {
 
     public func loadSession(id: String, title: String, api: APIClient, prefs: PreferencesStore) async {
         stopStreaming(api: nil)
+        loadGeneration &+= 1
+        let gen = loadGeneration
         sessionId = id
         sessionTitle = title
+        // 切换会话时清掉上一条会话遗留的草稿与待发附件，避免误发到别的对话里。
+        inputText = ""
+        attachments = []
         editingMessageId = nil
         editingDisplayIndex = nil
         editingRawIndex = nil
@@ -170,6 +178,7 @@ public final class ChatViewModel {
         foldFinishedTurns = prefs.defaultFoldFinishedTurns
         showMemoryUpdates = prefs.defaultShowMemoryUpdates
         isUserScrolledUp = false
+        sessionGrants = []
         sessionFiles = []
 
         do {
@@ -177,6 +186,7 @@ public final class ChatViewModel {
             async let grantsTask = api.getSessionGrants(id: id)
             let detail = try await detailTask
             let grants = (try? await grantsTask) ?? []
+            guard gen == loadGeneration, sessionId == id else { return }
             self.sessionGrants = grants
             self.sessionTitle = detail.title.isEmpty ? title : detail.title
             self.messages = Self.convertMessages(detail.messages)
@@ -186,6 +196,7 @@ public final class ChatViewModel {
             }
             self.sessionFiles = Array(fileSet).sorted()
         } catch {
+            guard gen == loadGeneration, sessionId == id else { return }
             self.messages = [DisplayMessage(role: "system", content: "加载对话失败：\(error.localizedDescription)")]
         }
     }
@@ -292,7 +303,7 @@ public final class ChatViewModel {
             return
         }
 
-        stopStreaming(api: api)
+        await stopStreamingAndAbort(api: api)
         do {
             _ = try await api.rewindSession(id: sid, messageCount: max(0, rewindCount))
             messages.removeSubrange(displayIdx...)
@@ -329,7 +340,7 @@ public final class ChatViewModel {
         let original = messages[userIdx].content
         guard !original.isEmpty else { return }
 
-        stopStreaming(api: api)
+        await stopStreamingAndAbort(api: api)
         guard let rewindCount = await resolveRawUserIndex(displayUserIdx: userIdx, api: api, sid: sid) else {
             store.showToast("无法定位该条消息记录", isError: true)
             return
@@ -341,6 +352,19 @@ public final class ChatViewModel {
             await send(store: store)
         } catch {
             store.showToast("重试失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    /// 发送前失败（创建会话/上传附件失败）时把草稿还回输入框。
+    /// 若失败等待期间用户已经开始输入新内容，则保留新内容、不直接覆盖。
+    private func restoreFailedDraft(rawInput: String, sentAttachments: [PendingAttachment]) {
+        if inputText.isEmpty || inputText == rawInput {
+            inputText = rawInput
+        } else if !rawInput.isEmpty && inputText != rawInput {
+            inputText = rawInput + "\n" + inputText
+        }
+        if attachments.isEmpty {
+            attachments = sentAttachments
         }
     }
 
@@ -356,17 +380,25 @@ public final class ChatViewModel {
 
         // If already running, treat as mid-task Steer!
         if isStreaming, let sid = sessionId {
-            let steerMsg = text
+            // 生成中不支持补传附件（附件只能在开新回合时上传）；避免发出空指令。
+            guard !text.isEmpty else {
+                store.showToast("回复生成中暂不能发送附件，请先停止生成", isError: true)
+                return
+            }
+            let originalInput = inputText
             inputText = ""
             do {
-                try await api.steerSession(id: sid, mode: "steer", instruction: steerMsg)
+                try await api.steerSession(id: sid, mode: "steer", instruction: text)
                 store.showToast("已补充指令，助手正在调整方向")
             } catch {
+                // 失败时把用户刚输入的内容还回输入框，不让补充指令凭空丢失。
+                if inputText.isEmpty { inputText = originalInput }
                 store.showToast(error.localizedDescription, isError: true)
             }
             return
         }
 
+        let rawInput = inputText
         let outgoingAttachments = attachments
         let outgoingText = text.isEmpty ? "请帮我分析这些附件。" : text
         inputText = ""
@@ -387,14 +419,14 @@ public final class ChatViewModel {
                 sessionTitle = created.title.isEmpty ? firstTitle : created.title
                 await store.refreshSessionsOnly()
             } catch {
-                inputText = outgoingText
-                attachments = outgoingAttachments
+                restoreFailedDraft(rawInput: rawInput, sentAttachments: outgoingAttachments)
                 store.showToast("创建对话失败：\(error.localizedDescription)", isError: true)
                 return
             }
         }
 
-        // Upload pending attachments
+        // Upload pending attachments. 任一附件失败就中止发送并把草稿原样还回，避免发出
+        // 「请帮我分析这些附件」却没有附件、或只带了部分附件的错位消息。
         var uploadedPaths: [String] = []
         var uploadedNames: [String] = []
         for att in outgoingAttachments {
@@ -408,12 +440,14 @@ public final class ChatViewModel {
                 )
                 uploadedPaths.append(resp.path)
                 uploadedNames.append(att.filename)
-                if !sessionFiles.contains(resp.path) {
-                    sessionFiles.append(resp.path)
-                }
             } catch {
+                restoreFailedDraft(rawInput: rawInput, sentAttachments: outgoingAttachments)
                 store.showToast("上传 \(att.filename) 失败：\(error.localizedDescription)", isError: true)
+                return
             }
+        }
+        for path in uploadedPaths where !sessionFiles.contains(path) {
+            sessionFiles.append(path)
         }
 
         // Append user + assistant placeholder messages
@@ -577,6 +611,12 @@ public final class ChatViewModel {
 
                     case .error(let msg):
                         if !msg.isEmpty {
+                            // 非流式模式下 delta 暂存在 bufferedDelta 里，先把已收到的正文落盘再追加错误，
+                            // 避免错误提示跑到整段正文前面、顺序颠倒。
+                            if !shouldStream && !bufferedDelta.isEmpty {
+                                self.messages[idx].content += bufferedDelta
+                                bufferedDelta = ""
+                            }
                             self.messages[idx].content += (self.messages[idx].content.isEmpty ? "" : "\n\n") + "错误：\(msg)"
                             self.messages[idx].reparse()
                         }
@@ -607,6 +647,17 @@ public final class ChatViewModel {
                     self?.finishStream(assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: error.localizedDescription, turnId: turnId)
                 }
             }
+        }
+    }
+
+    /// 先本地停流；若当前正在生成，再等待服务端中止确认后再返回。
+    /// 供「修改并重生成 / 重试」使用：避免异步 abort 请求晚到、误伤紧接着发起的新一轮生成。
+    public func stopStreamingAndAbort(api: APIClient?) async {
+        let shouldAbort = isStreaming
+        let sid = sessionId
+        stopStreaming(api: nil)
+        if shouldAbort, let sid, let api {
+            try? await api.steerSession(id: sid, mode: "abort_executing", instruction: "")
         }
     }
 

@@ -108,6 +108,8 @@ private final class VoiceSessionBridge: @unchecked Sendable {
             task?.cancel()
         }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        // 录音结束后恢复播放类目，避免后续朗读/视频等系统语音因为残留的 .record 类目而异常。
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.duckOthers])
     }
 }
 
@@ -120,6 +122,9 @@ public final class VoiceDictationEngine {
     public var transcript = ""
     public var errorMessage: String?
     public var audioLevels: [Float] = Array(repeating: 0.14, count: 16)
+    /// 系统识别在用户未点「完成」时自行收尾（例如长时间听写触达识别上限或路由变化），
+    /// 这里把已经识别出的文字交出去，由输入岛自动填回输入框，避免录音条消失、文字被吞。
+    public var autoCommittedText: String?
 
     private let bridge = VoiceSessionBridge()
     private var startGeneration: UInt64 = 0
@@ -135,6 +140,7 @@ public final class VoiceDictationEngine {
         let gen = startGeneration
         errorMessage = nil
         transcript = ""
+        autoCommittedText = nil
         isCancelingHold = false
         isHoldMode = holdMode
 
@@ -182,6 +188,12 @@ public final class VoiceDictationEngine {
                             if let errText, self.transcript.isEmpty, self.isRecording {
                                 self.errorMessage = errText
                             }
+                            // 能走到这里说明不是用户主动 stop()/cancel()（那会推进 startGeneration，
+                            // 上面 guard 已拦掉旧回调），属于识别服务自行收尾：把已有文字自动交回输入框。
+                            let finalized = self.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !finalized.isEmpty {
+                                self.autoCommittedText = finalized
+                            }
                             self.resetState(endAudio: false)
                         }
                     }
@@ -206,6 +218,8 @@ public final class VoiceDictationEngine {
     public func cancel() {
         startGeneration &+= 1
         transcript = ""
+        autoCommittedText = nil
+        errorMessage = nil
         resetState(endAudio: false)
     }
 

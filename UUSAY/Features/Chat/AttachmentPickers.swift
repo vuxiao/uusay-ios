@@ -1,6 +1,44 @@
 import SwiftUI
 import UIKit
 import VisionKit
+import ImageIO
+import UniformTypeIdentifiers
+
+// MARK: - Downsampling Helper (off-main thumbnail decode)
+
+/// 用 ImageIO 直接按目标像素解码缩略图，返回可跨并发域传递的 Data。
+/// 输入岛的附件缩略图不再在 SwiftUI body 里对 2048px 原图反复 `UIImage(data:)` 全尺寸解码，
+/// 避免每敲一个字都重解 10 张大图造成卡顿与内存峰值。
+public enum ImageDownsampler {
+    public static func thumbnailJPEG(from data: Data, maxPixel: CGFloat) -> Data? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(maxPixel.rounded())
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+            return nil
+        }
+        let mutable = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            mutable as CFMutableData,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        let encodeOptions: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.82]
+        CGImageDestinationAddImage(destination, cgImage, encodeOptions as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return mutable as Data
+    }
+}
 
 // MARK: - Image Downscale / Transcode Helper
 

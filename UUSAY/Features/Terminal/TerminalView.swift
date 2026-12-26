@@ -80,8 +80,6 @@ public struct TerminalView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .scrollEdgeEffectStyle(.soft, for: .top)
                 .scrollEdgeEffectStyle(.soft, for: .bottom)
-                .contentMargins(.top, 8, for: .scrollContent)
-                .contentMargins(.bottom, 10, for: .scrollContent)
                 .ignoresSafeArea(.container, edges: .top)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     terminalHeader
@@ -115,7 +113,8 @@ public struct TerminalView: View {
                     Image(systemName: store.terminalScriptMode ? "text.alignleft" : "chevron.right.square")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(.primary)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(store.terminalScriptMode ? "切回单行命令" : "切换到脚本模式")
@@ -137,7 +136,8 @@ public struct TerminalView: View {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(.primary)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("操控台菜单")
             }
@@ -159,7 +159,8 @@ public struct TerminalView: View {
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                                 .foregroundStyle(.primary)
                                 .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
+                                .padding(.vertical, 9)
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                         .uusayGlassCapsule(interactive: true)
@@ -208,7 +209,8 @@ public struct TerminalView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isRunning || commandText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .frame(minWidth: 40, minHeight: 40)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)

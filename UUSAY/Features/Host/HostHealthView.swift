@@ -50,7 +50,7 @@ public struct HostHealthView: View {
 
                 UUSAYCardGroup("五个核心服务（\(status.processes.aliveCount)/5）") {
                     let items = status.processes.items
-                    ForEach(Array(items.enumerated()), id: \.element.1) { idx, item in
+                    ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
                         HStack {
                             Text(item.0).font(.body)
                             Spacer()
@@ -113,7 +113,7 @@ public struct HostHealthView: View {
             } else {
                 ProgressView("正在读取主机状态...")
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 80)
+                    .padding(.top, 32)
             }
         }
         .task { await store.refreshAll() }

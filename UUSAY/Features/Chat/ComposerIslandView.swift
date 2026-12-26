@@ -93,6 +93,14 @@ public struct ComposerIslandView: View {
             guard !newItems.isEmpty else { return }
             Task { await loadPhotos(newItems) }
         }
+        .onChange(of: store.voice.autoCommittedText) { _, autoText in
+            // 系统识别自行收尾时，把已识别出的文字自动落回输入框，避免语音条消失、内容丢失。
+            guard let autoText, !autoText.isEmpty else { return }
+            store.voice.autoCommittedText = nil
+            let cur = store.chat.inputText
+            store.chat.inputText = cur.isEmpty ? autoText : "\(cur) \(autoText)"
+            isInputFocused = true
+        }
         .photosPicker(isPresented: $showInlinePhotosPicker, selection: $photoItems, maxSelectionCount: 10, matching: .images)
         .fullScreenCover(isPresented: $showCamera) {
             CameraPickerView { data, name in
@@ -111,20 +119,37 @@ public struct ComposerIslandView: View {
         }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
+                var failedCount = 0
                 for url in urls {
                     let access = url.startAccessingSecurityScopedResource()
                     defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    if let data = try? Data(contentsOf: url) {
-                        let name = url.lastPathComponent
-                        let ext = url.pathExtension.lowercased()
-                        let isImg = ["png", "jpg", "jpeg", "gif", "webp", "heic"].contains(ext)
+                    guard let raw = try? Data(contentsOf: url) else {
+                        failedCount += 1
+                        continue
+                    }
+                    let name = url.lastPathComponent
+                    let ext = url.pathExtension.lowercased()
+                    let isImg = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].contains(ext)
+                    // 从「文件」App 选的 HEIC/大图同样统一转成缩放后的 JPEG，避免各上游对 HEIC 支持不一致。
+                    if isImg, let jpeg = UIImage(data: raw)?.uusayJPEGData() {
+                        let base = url.deletingPathExtension().lastPathComponent
+                        store.chat.attachments.append(PendingAttachment(
+                            filename: "\(base).jpg",
+                            data: jpeg,
+                            isImage: true,
+                            mimeType: "image/jpeg"
+                        ))
+                    } else {
                         store.chat.attachments.append(PendingAttachment(
                             filename: name,
-                            data: data,
+                            data: raw,
                             isImage: isImg,
                             mimeType: isImg ? "image/\(ext == "jpg" ? "jpeg" : ext)" : "application/octet-stream"
                         ))
                     }
+                }
+                if failedCount > 0 {
+                    store.showToast("有 \(failedCount) 个文件无法读取，已跳过", isError: true)
                 }
             }
         }
@@ -163,6 +188,8 @@ public struct ComposerIslandView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 24, height: 24)
                     .background(Circle().fill(UUSAYTheme.subtleFill(scheme)))
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("取消修改")
@@ -186,7 +213,7 @@ public struct ComposerIslandView: View {
     private var normalInputRow: some View {
         @Bindable var chat = store.chat
 
-        return HStack(alignment: .bottom, spacing: 2) {
+        return HStack(alignment: .bottom, spacing: 0) {
             // `+` is always resident in the row — never migrates to another toolbar.
             Button {
                 togglePlus()
@@ -195,7 +222,7 @@ public struct ComposerIslandView: View {
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(.primary)
                     .rotationEffect(.degrees(isPlusExpanded ? 45 : 0))
-                    .frame(width: 40, height: 40)
+                    .frame(width: 44, height: 44)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -212,8 +239,8 @@ public struct ComposerIslandView: View {
             .font(.system(size: 16 * store.prefs.textScale))
             .focused($isInputFocused)
             .submitLabel(.return)
-            .padding(.vertical, 9)
-            .frame(minHeight: 40)
+            .padding(.vertical, 10)
+            .frame(minHeight: 44)
 
             if !chat.isEditing {
                 permissionChip
@@ -229,7 +256,7 @@ public struct ComposerIslandView: View {
             }
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 
     // MARK: - Permission Chip (single source of truth for autonomy mode)
@@ -265,7 +292,7 @@ public struct ComposerIslandView: View {
             .padding(.horizontal, 8)
             .frame(height: 30)
             .background(Capsule().fill(permColor.opacity(0.12)))
-            .frame(height: 40, alignment: .center)
+            .frame(height: 44, alignment: .center)
             .contentShape(Rectangle())
         }
         .accessibilityLabel("切换权限模式")
@@ -327,8 +354,15 @@ public struct ComposerIslandView: View {
                     }
                     trayPill("一键体检", symbol: "waveform.path.ecg") {
                         closePlus()
+                        let previousDraft = store.chat.inputText
                         store.chat.inputText = "请检查当前主机 5 个核心服务、内存占用与安全校验状态，给我简明结论。"
-                        Task { await store.chat.send(store: store) }
+                        Task {
+                            await store.chat.send(store: store)
+                            // 发送流程把输入框清空了；若用户原本有未发送草稿，发送后原样还回，避免被快捷指令覆盖丢失。
+                            if !previousDraft.isEmpty && store.chat.inputText.isEmpty {
+                                store.chat.inputText = previousDraft
+                            }
+                        }
                     }
                     Button {
                         HapticsEngine.button(store.prefs, style: .soft)
@@ -342,10 +376,11 @@ public struct ComposerIslandView: View {
                         }
                         .foregroundStyle(store.prefs.teamCollaborationEnabled ? Color.white : Color.primary)
                         .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
+                        .frame(minHeight: 36)
                         .background(
                             Capsule().fill(store.prefs.teamCollaborationEnabled ? store.prefs.accentTheme.color : UUSAYTheme.subtleFill(scheme))
                         )
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -388,8 +423,9 @@ public struct ComposerIslandView: View {
             }
             .foregroundStyle(.primary)
             .padding(.horizontal, 11)
-            .padding(.vertical, 7)
+            .frame(minHeight: 36)
             .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -400,8 +436,12 @@ public struct ComposerIslandView: View {
         Image(systemName: "mic")
             .font(.system(size: 17, weight: .medium))
             .foregroundStyle(.primary)
-            .frame(width: 40, height: 40)
+            .frame(width: 44, height: 44)
             .contentShape(Circle())
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                Task { await startTapVoice() }
+            }
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { val in
@@ -477,7 +517,8 @@ public struct ComposerIslandView: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .frame(width: 40, height: 40)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
         .accessibilityLabel(store.chat.isStreaming ? "发送补充指令" : "发送消息")
     }
 
@@ -497,7 +538,8 @@ public struct ComposerIslandView: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .frame(width: 40, height: 40)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
         .accessibilityLabel("确认修改并重新生成")
     }
 
@@ -514,7 +556,8 @@ public struct ComposerIslandView: View {
                 .background(Circle().fill(Color.primary))
         }
         .buttonStyle(.plain)
-        .frame(width: 40, height: 40)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
         .accessibilityLabel("停止生成")
     }
 
@@ -535,7 +578,8 @@ public struct ComposerIslandView: View {
                     .background(Circle().fill(UUSAYTheme.subtleFill(scheme)))
             }
             .buttonStyle(.plain)
-            .frame(width: 40, height: 40)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
             .accessibilityLabel("取消语音")
 
             HStack(spacing: 8) {
@@ -574,11 +618,12 @@ public struct ComposerIslandView: View {
                     .background(Circle().fill(barColor))
             }
             .buttonStyle(.plain)
-            .frame(width: 40, height: 40)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
             .accessibilityLabel("完成语音输入")
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
         .frame(minHeight: 48)
     }
 
@@ -590,12 +635,8 @@ public struct ComposerIslandView: View {
                 ForEach(store.chat.attachments) { att in
                     ZStack(alignment: .topTrailing) {
                         Group {
-                            if att.isImage, let uiImg = UIImage(data: att.data) {
-                                Image(uiImage: uiImg)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 62, height: 62)
-                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            if att.isImage {
+                                AttachmentThumbnailView(att: att)
                                     .onTapGesture {
                                         lightbox = LightboxTarget(data: att.data, name: att.filename)
                                     }
@@ -628,13 +669,15 @@ public struct ComposerIslandView: View {
                                 .foregroundStyle(.white)
                                 .frame(width: 22, height: 22)
                                 .background(Circle().fill(Color.black.opacity(0.75)))
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .offset(x: 6, y: -6)
+                        .offset(x: 12, y: -12)
                         .accessibilityLabel("移除附件 \(att.filename)")
                     }
-                    .padding(.top, 6)
-                    .padding(.trailing, 4)
+                    .padding(.top, 12)
+                    .padding(.trailing, 6)
                 }
             }
             .padding(.horizontal, 12)
@@ -692,14 +735,50 @@ public struct ComposerIslandView: View {
     }
 }
 
+private struct AttachmentThumbnailView: View {
+    let att: PendingAttachment
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemFill))
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "photo")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 62, height: 62)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .task(id: att.id) {
+            guard att.isImage, image == nil else { return }
+            let raw = att.data
+            let thumbData = await Task.detached(priority: .userInitiated) {
+                ImageDownsampler.thumbnailJPEG(from: raw, maxPixel: 240)
+            }.value
+            if let thumbData, let decoded = UIImage(data: thumbData) {
+                image = decoded
+            }
+        }
+    }
+}
+
 private struct HostFileQuickAttachSheet: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
     let onPick: (String) -> Void
 
     @State private var currentPath = "/root"
     @State private var entries: [FsEntry] = []
     @State private var loading = true
+    @State private var errorMessage: String?
+    @State private var loadGeneration = 0
 
     var body: some View {
         NavigationStack {
@@ -713,13 +792,45 @@ private struct HostFileQuickAttachSheet: View {
                             UUSAYRowContent(icon: "arrow.up.left", title: "返回上级")
                         }
                         .buttonStyle(.plain)
-                        UUSAYCardDivider(leadingInset: 54)
+                        if loading || errorMessage != nil || !entries.isEmpty {
+                            UUSAYCardDivider(leadingInset: 54)
+                        }
                     }
 
-                    if loading {
+                    if loading && entries.isEmpty {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 24)
+                    } else if let errorMessage {
+                        VStack(spacing: 10) {
+                            Label("读取目录失败", systemImage: "exclamationmark.triangle")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.orange)
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                            Button("重试") {
+                                Task { await load(currentPath) }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 36)
+                            .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 20)
+                    } else if entries.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "folder")
+                                .font(.system(size: 24))
+                                .foregroundStyle(.secondary)
+                            Text("这个目录是空的")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 24)
                     } else {
                         ForEach(Array(entries.enumerated()), id: \.element.id) { idx, ent in
                             Button {
@@ -750,15 +861,28 @@ private struct HostFileQuickAttachSheet: View {
     }
 
     private func load(_ path: String) async {
-        guard let api = store.api else { return }
+        guard let api = store.api else {
+            loading = false
+            errorMessage = "尚未连接主机"
+            return
+        }
+        loadGeneration &+= 1
+        let gen = loadGeneration
         loading = true
-        defer { loading = false }
-        if let resp = try? await api.listFiles(path: path) {
+        errorMessage = nil
+        defer { if gen == loadGeneration { loading = false } }
+        do {
+            let resp = try await api.listFiles(path: path)
+            guard gen == loadGeneration else { return }
             currentPath = resp.path
             entries = resp.entries.sorted { a, b in
                 if a.isDir != b.isDir { return a.isDir }
                 return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             }
+        } catch {
+            guard gen == loadGeneration else { return }
+            errorMessage = error.localizedDescription
+            entries = []
         }
     }
 }

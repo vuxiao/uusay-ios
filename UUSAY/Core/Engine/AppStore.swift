@@ -223,9 +223,25 @@ public final class AppStore {
         showConnectSheet = false
         activeTab = .chat
         path = NavigationPath()
+        resetServerScopedState()
+        loadSWRCache(nodeId: node.id)
         chat.resetDraft(prefs: prefs)
         showToast("已连接到 \(node.name)")
         await refreshAll()
+    }
+
+    /// 切换/重连节点时先清空上一个节点的瞬时状态，避免把旧主机的状态、待办、
+    /// 运行中会话或模型名短暂显示到新主机上。
+    private func resetServerScopedState() {
+        sessions = []
+        providers = []
+        activeProviderId = nil
+        selectedModelName = ""
+        status = nil
+        autonomyMode = .strictOutbox
+        domainConfig = DomainAutonomyConfig()
+        outboxItems = []
+        runningSessionIDs = []
     }
 
     public func switchNode(_ node: ServerNodeProfile) async {
@@ -238,6 +254,7 @@ public final class AppStore {
         activeNode = node
         KeychainStore.saveActiveNodeId(node.id)
         api = APIClient(baseURL: node.baseURL, token: token)
+        resetServerScopedState()
         loadSWRCache(nodeId: node.id)
         activeTab = .chat
         path = NavigationPath()
@@ -260,10 +277,7 @@ public final class AppStore {
         }
         activeNode = nil
         api = nil
-        sessions = []
-        providers = []
-        status = nil
-        outboxItems = []
+        resetServerScopedState()
         KeychainStore.saveActiveNodeId(nil)
         activeTab = .chat
         path = NavigationPath()
@@ -352,6 +366,8 @@ public final class AppStore {
 
     public func selectModel(_ option: ModelOption) async {
         guard let api else { return }
+        let prevProviderId = activeProviderId
+        let prevModelName = selectedModelName
         activeProviderId = option.providerId
         selectedModelName = option.model
         HapticsEngine.button(prefs, style: .light)
@@ -359,6 +375,9 @@ public final class AppStore {
             try await api.setActiveProvider(id: option.providerId, model: option.model)
             showToast("已切换到 \(option.model)")
         } catch {
+            // 失败回滚，避免顶栏显示已切换但服务端仍是旧模型。
+            activeProviderId = prevProviderId
+            selectedModelName = prevModelName
             showToast(error.localizedDescription, isError: true)
         }
     }

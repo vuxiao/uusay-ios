@@ -150,8 +150,21 @@ public struct AgentProfileView: View {
             Picker(title, selection: Binding(
                 get: { store.domainConfig[keyPath: keyPath] },
                 set: { newVal in
+                    let prevConfig = store.domainConfig
+                    guard newVal != prevConfig[keyPath: keyPath] else { return }
                     store.domainConfig[keyPath: keyPath] = newVal
-                    Task { try? await store.api?.setDomainAutonomy(store.domainConfig) }
+                    let updated = store.domainConfig
+                    Task {
+                        do {
+                            if let api = store.api {
+                                try await api.setDomainAutonomy(updated)
+                            }
+                        } catch {
+                            // 持久化失败就回滚选择器，别让界面显示成功而服务端其实没保存。
+                            store.domainConfig = prevConfig
+                            store.showToast("保存失败：\(error.localizedDescription)", isError: true)
+                        }
+                    }
                 }
             )) {
                 ForEach(DomainPolicy.allCases) { p in
@@ -184,7 +197,8 @@ public struct MemoryEditorView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var selectedSlot = "MEMORY"
     @State private var content = ""
-    @State private var loading = false
+    @State private var loading = true
+    @State private var loadFailed = false
 
     private let slots: [(String, String)] = [
         ("MEMORY", "长期记忆"),
@@ -211,6 +225,17 @@ public struct MemoryEditorView: View {
                 if loading {
                     Spacer()
                     ProgressView()
+                    Spacer()
+                } else if loadFailed {
+                    ContentUnavailableView {
+                        Label("读取失败", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text("没有拿到这一栏的内容，为避免误覆盖已禁止编辑。")
+                    } actions: {
+                        Button("重试") {
+                            Task { await load() }
+                        }
+                    }
                     Spacer()
                 } else {
                     TextEditor(text: $content)
@@ -254,18 +279,31 @@ public struct MemoryEditorView: View {
     }
 
     private func load() async {
-        guard let api = store.api else { return }
+        guard let api = store.api else {
+            loading = false
+            loadFailed = true
+            return
+        }
         let slot = selectedSlot
         loading = true
-        let fetched = (try? await api.getMemory(slot: slot).content) ?? ""
-        // 快速切换槽位时，较早发出的响应可能后到：只接受仍属于当前槽位的结果。
-        guard slot == selectedSlot else { return }
-        content = fetched
-        loading = false
+        loadFailed = false
+        do {
+            let fetched = try await api.getMemory(slot: slot).content
+            // 快速切换槽位时，较早发出的响应可能后到：只接受仍属于当前槽位的结果。
+            guard slot == selectedSlot else { return }
+            content = fetched
+            loading = false
+        } catch {
+            guard slot == selectedSlot else { return }
+            content = ""
+            loadFailed = true
+            loading = false
+            store.showToast("读取失败：\(error.localizedDescription)", isError: true)
+        }
     }
 
     private func save() async {
-        guard let api = store.api else { return }
+        guard let api = store.api, !loadFailed else { return }
         do {
             try await api.putMemory(slot: selectedSlot, content: content)
             store.showToast("已保存")
@@ -285,6 +323,7 @@ public struct SkillsListView: View {
     @State private var newName = ""
     @State private var editingSkill: String?
     @State private var editingContent = ""
+    @State private var pendingDeleteSkill: String?
 
     public init() {}
 
@@ -297,7 +336,7 @@ public struct SkillsListView: View {
         } content: {
             if skills.isEmpty {
                 ContentUnavailableView("暂无技能", systemImage: "cube", description: Text("点右上角添加可复用的操作技能文档。"))
-                    .padding(.top, 60)
+                    .padding(.top, 24)
             } else {
                 UUSAYCardGroup {
                     ForEach(Array(skills.enumerated()), id: \.element) { idx, name in
@@ -311,10 +350,7 @@ public struct SkillsListView: View {
                         }
                         .contextMenu {
                             Button(role: .destructive) {
-                                Task {
-                                    try? await store.api?.deleteSkill(name: name)
-                                    skills.removeAll { $0 == name }
-                                }
+                                pendingDeleteSkill = name
                             } label: {
                                 Label("删除", systemImage: "trash")
                             }
@@ -371,11 +407,47 @@ public struct SkillsListView: View {
         .task {
             skills = (try? await store.api?.listSkills()) ?? []
         }
+        .confirmationDialog(
+            "删除技能「\(pendingDeleteSkill ?? "")」？",
+            isPresented: Binding(
+                get: { pendingDeleteSkill != nil },
+                set: { if !$0 { pendingDeleteSkill = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) {
+                if let doomed = pendingDeleteSkill {
+                    pendingDeleteSkill = nil
+                    Task { await deleteSkill(doomed) }
+                }
+            }
+            Button("取消", role: .cancel) { pendingDeleteSkill = nil }
+        } message: {
+            Text("该技能文档会从主机移除，使用它的任务将无法再读到。")
+        }
     }
 
     private func openSkill(_ name: String) async {
-        editingContent = (try? await store.api?.getSkill(name: name).content) ?? ""
-        editingSkill = name
+        guard let api = store.api else { return }
+        do {
+            let fetched = try await api.getSkill(name: name).content
+            editingContent = fetched
+            editingSkill = name
+        } catch {
+            // 读取失败时绝不能带着空文本打开编辑器——那样点保存会把原技能覆盖成空白。
+            store.showToast("读取技能失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func deleteSkill(_ name: String) async {
+        guard let api = store.api else { return }
+        do {
+            try await api.deleteSkill(name: name)
+            skills.removeAll { $0 == name }
+            store.showToast("已删除技能 \(name)")
+        } catch {
+            store.showToast("删除失败：\(error.localizedDescription)", isError: true)
+        }
     }
 
     private func saveEditingSkill() async {
@@ -407,6 +479,7 @@ public struct CronsListView: View {
     @State private var name = ""
     @State private var payload = ""
     @State private var interval = "3600"
+    @State private var pendingDeleteCron: CronJobDTO?
 
     public init() {}
 
@@ -418,7 +491,7 @@ public struct CronsListView: View {
         } content: {
             if crons.isEmpty {
                 ContentUnavailableView("暂无定时任务", systemImage: "clock")
-                    .padding(.top, 60)
+                    .padding(.top, 24)
             } else {
                 UUSAYCardGroup {
                     ForEach(Array(crons.enumerated()), id: \.element.id) { idx, job in
@@ -432,16 +505,16 @@ public struct CronsListView: View {
                             }
                             Spacer()
                             Button {
-                                Task {
-                                    try? await store.api?.deleteCron(id: job.id)
-                                    crons.removeAll { $0.id == job.id }
-                                }
+                                pendingDeleteCron = job
                             } label: {
                                 Image(systemName: "trash")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                                    .frame(width: 40, height: 40)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("删除定时任务 \(job.name)")
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 13)
@@ -484,6 +557,35 @@ public struct CronsListView: View {
             }
         }
         .task { crons = (try? await store.api?.listCrons()) ?? [] }
+        .confirmationDialog(
+            "删除定时任务「\(pendingDeleteCron?.name ?? "")」？",
+            isPresented: Binding(
+                get: { pendingDeleteCron != nil },
+                set: { if !$0 { pendingDeleteCron = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) {
+                if let job = pendingDeleteCron {
+                    pendingDeleteCron = nil
+                    Task { await deleteCron(job) }
+                }
+            }
+            Button("取消", role: .cancel) { pendingDeleteCron = nil }
+        } message: {
+            Text("删除后该任务不再按计划执行。")
+        }
+    }
+
+    private func deleteCron(_ job: CronJobDTO) async {
+        guard let api = store.api else { return }
+        do {
+            try await api.deleteCron(id: job.id)
+            crons.removeAll { $0.id == job.id }
+            store.showToast("已删除定时任务 \(job.name)")
+        } catch {
+            store.showToast("删除失败：\(error.localizedDescription)", isError: true)
+        }
     }
 
     private func addCronNow() async {
@@ -497,10 +599,14 @@ public struct CronsListView: View {
             store.showToast("请填写任务名称和命令内容", isError: true)
             return
         }
-        let secs = UInt64(interval) ?? 3600
+        guard let parsedSecs = UInt64(interval.trimmingCharacters(in: .whitespaces)), parsedSecs >= 60 else {
+            store.showToast("间隔请填写不少于 60 的整数秒", isError: true)
+            return
+        }
         do {
-            try await api.addCron(name: cleanName, intervalSecs: max(60, secs), kind: "zero_token_shell", payload: cleanPayload, wakeOnFail: true)
+            try await api.addCron(name: cleanName, intervalSecs: parsedSecs, kind: "zero_token_shell", payload: cleanPayload, wakeOnFail: true)
             crons = (try? await api.listCrons()) ?? crons
+            store.showToast("已添加定时任务 \(cleanName)")
             name = ""
             payload = ""
             interval = "3600"
@@ -516,6 +622,8 @@ public struct CronsListView: View {
 public struct LedgerView: View {
     @Environment(AppStore.self) private var store
     @State private var resp: LedgerListResponse?
+    @State private var loading = true
+    @State private var loadFailed = false
 
     public init() {}
 
@@ -558,12 +666,42 @@ public struct LedgerView: View {
                         }
                     }
                 }
-            } else {
+            } else if loading {
                 ProgressView()
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 60)
+                    .padding(.top, 32)
+            } else if loadFailed {
+                ContentUnavailableView {
+                    Label("读取账本失败", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text("请检查网络或主机状态后重试。")
+                } actions: {
+                    Button("重试") {
+                        Task { await loadLedger() }
+                    }
+                }
+                .padding(.top, 24)
+            } else {
+                ContentUnavailableView("暂无操作记录", systemImage: "list.bullet.rectangle")
+                    .padding(.top, 24)
             }
         }
-        .task { resp = try? await store.api?.getLedger(limit: 120) }
+        .task { await loadLedger() }
+    }
+
+    private func loadLedger() async {
+        guard let api = store.api else {
+            loading = false
+            loadFailed = true
+            return
+        }
+        loading = true
+        loadFailed = false
+        do {
+            resp = try await api.getLedger(limit: 120)
+        } catch {
+            loadFailed = true
+        }
+        loading = false
     }
 }

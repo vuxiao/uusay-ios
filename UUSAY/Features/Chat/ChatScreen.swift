@@ -8,6 +8,7 @@ public struct ChatScreen: View {
     @State private var keyboard = KeyboardObserver()
     @State private var composerHeight: CGFloat = 68
     @State private var isPlusExpanded = false
+    @State private var isUserDrivenScroll = false
     @State private var showSessionFilesSheet = false
     @State private var showRenameAlert = false
     @State private var renameText = ""
@@ -80,12 +81,6 @@ public struct ChatScreen: View {
                             Color.clear
                                 .frame(height: 12)
                                 .id("chat-bottom-anchor")
-                                .onAppear { store.chat.isUserScrolledUp = false }
-                                .onDisappear {
-                                    if !store.chat.messages.isEmpty {
-                                        store.chat.isUserScrolledUp = true
-                                    }
-                                }
                         }
                         .padding(.horizontal, UUSAYTheme.screenSideMargin)
                         .padding(.top, 10)
@@ -95,15 +90,31 @@ public struct ChatScreen: View {
                 .scrollDismissesKeyboard(.interactively)
                 .scrollEdgeEffectStyle(.soft, for: .top)
                 .scrollEdgeEffectStyle(.soft, for: .bottom)
-                .contentMargins(.top, 8, for: .scrollContent)
-                .contentMargins(.bottom, 10, for: .scrollContent)
+                // 只让「用户自己拖动/惯性滚动」改变贴底状态；键盘弹起、输入岛展开或
+                // 流式追加导致的内容位移不会被误判成「用户滑走了」，避免键盘弹起时不再自动回底。
+                .onScrollPhaseChange { _, newPhase in
+                    switch newPhase {
+                    case .tracking, .interacting, .decelerating:
+                        isUserDrivenScroll = true
+                    default:
+                        isUserDrivenScroll = false
+                    }
+                }
+                .onScrollGeometryChange(for: CGFloat.self) { geo in
+                    max(0, geo.contentSize.height - geo.visibleRect.maxY)
+                } action: { _, distanceFromBottom in
+                    if isUserDrivenScroll {
+                        let scrolledUp = distanceFromBottom > 72
+                        if scrolledUp != store.chat.isUserScrolledUp {
+                            store.chat.isUserScrolledUp = scrolledUp
+                        }
+                    } else if distanceFromBottom < 12 && store.chat.isUserScrolledUp {
+                        store.chat.isUserScrolledUp = false
+                    }
+                }
                 .ignoresSafeArea(.container, edges: .top)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    floatingTopBar
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    bottomChrome(proxy: proxy)
-                }
+                // 点击回调只挂在滚动内容区域上（在 safeAreaInset 之前），
+                // 这样点输入岛空白、顶栏空白或快滚球不会意外收起键盘 / 关闭附件面板。
                 .onTapGesture {
                     if isPlusExpanded {
                         withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
@@ -111,6 +122,12 @@ public struct ChatScreen: View {
                         }
                     }
                     isInputFocused = false
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    floatingTopBar
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    bottomChrome(proxy: proxy)
                 }
                 .onChange(of: chat.messages.count) { _, _ in
                     if !store.chat.isUserScrolledUp {
@@ -134,6 +151,11 @@ public struct ChatScreen: View {
                 .onChange(of: chat.sessionId) { _, _ in
                     if isPlusExpanded { isPlusExpanded = false }
                 }
+                .onChange(of: chat.messages.first?.id) { _, _ in
+                    // 载入历史会话 / 新建对话后消息列表整体替换（首条 id 变化），回到最新底部。
+                    guard !store.chat.messages.isEmpty, !store.chat.isUserScrolledUp else { return }
+                    proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                }
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -142,7 +164,7 @@ public struct ChatScreen: View {
                 UUSAYUnifiedPage(title: "本对话文件", leadingMode: .close) {
                     if store.chat.sessionFiles.isEmpty {
                         ContentUnavailableView("暂无关联文件", systemImage: "doc", description: Text("上传的文件或助手读写过的主机路径会自动汇集在这里。"))
-                            .padding(.top, 60)
+                            .padding(.top, 24)
                     } else {
                         UUSAYCardGroup {
                             ForEach(Array(store.chat.sessionFiles.enumerated()), id: \.element) { idx, p in

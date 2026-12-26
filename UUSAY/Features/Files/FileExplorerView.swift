@@ -22,6 +22,8 @@ public struct FileExplorerView: View {
     @State private var newItemIsFolder = true
     @State private var newItemName = ""
     @State private var showBackupsSheet = false
+    @State private var loadGeneration = 0
+    @State private var pendingDelete: FsEntry?
 
     public init(initialPath: String = "/root", isWorkspaceRoot: Bool = false) {
         self.initialPath = initialPath
@@ -46,7 +48,7 @@ public struct FileExplorerView: View {
             leadingMode: isWorkspaceRoot ? .sidebar : .back,
             onRefresh: { await load(currentPath) }
         ) {
-            HStack(spacing: 2) {
+            HStack(spacing: 0) {
                 Button {
                     store.prefs.toggleBookmark(currentPath)
                     store.showToast(store.prefs.fileBookmarks.contains(currentPath) ? "已收藏目录" : "已取消收藏")
@@ -54,9 +56,11 @@ public struct FileExplorerView: View {
                     Image(systemName: store.prefs.fileBookmarks.contains(currentPath) ? "star.fill" : "star")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(.primary)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 42, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(store.prefs.fileBookmarks.contains(currentPath) ? "取消收藏当前目录" : "收藏当前目录")
 
                 Menu {
                     Button { showUploadImporter = true } label: {
@@ -84,10 +88,12 @@ public struct FileExplorerView: View {
                     Image(systemName: "plus")
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(.primary)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 42, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .accessibilityLabel("新建、上传或查看备份")
             }
-            .padding(.horizontal, 3)
+            .padding(.horizontal, 2)
             .uusayGlassCapsule(interactive: true)
         } content: {
             // Path Navigation Card (Back / Forward / Up / Editable Path Bar)
@@ -244,7 +250,7 @@ public struct FileExplorerView: View {
                             if !ent.writeBlocked {
                                 Divider()
                                 Button(role: .destructive) {
-                                    Task { await deleteEntry(ent) }
+                                    pendingDelete = ent
                                 } label: {
                                     Label("删除", systemImage: "trash")
                                 }
@@ -277,6 +283,24 @@ public struct FileExplorerView: View {
                 Task { await load(currentPath) }
             }
         }
+        .confirmationDialog(
+            "删除「\(pendingDelete?.name ?? "")」？",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) {
+                if let ent = pendingDelete {
+                    pendingDelete = nil
+                    Task { await deleteEntry(ent) }
+                }
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text(pendingDelete?.isDir == true ? "将递归删除该目录及其中的全部内容。" : "删除后无法恢复。")
+        }
         .task {
             await load(initialPath)
         }
@@ -287,11 +311,12 @@ public struct FileExplorerView: View {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(disabled ? .tertiary : .primary)
-                .frame(width: 34, height: 36)
+                .frame(width: 40, height: 40)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(UUSAYTheme.subtleFill(scheme))
                 )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -319,23 +344,30 @@ public struct FileExplorerView: View {
 
     private func load(_ path: String) async {
         guard let api = store.api else { return }
+        // 快速连续导航时只接受最后一次请求的结果，避免慢响应把当前目录覆盖回旧路径。
+        loadGeneration &+= 1
+        let gen = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if gen == loadGeneration { isLoading = false } }
 
         do {
             let resp = try await api.listFiles(path: path)
+            guard gen == loadGeneration else { return }
             currentPath = resp.path
             parentPath = resp.parent
             pathInput = resp.path
             entries = resp.entries
+            filterText = ""
         } catch APIError.http(let status, _) where status == 400 || status == 404 {
             if (try? await api.readFile(path: path)) != nil {
+                guard gen == loadGeneration else { return }
                 store.push(.editor(path: path))
-            } else {
+            } else if gen == loadGeneration {
                 errorMessage = "无法打开路径：\(path)"
             }
         } catch {
+            guard gen == loadGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -402,6 +434,8 @@ private struct BackupsSheetView: View {
 
     @State private var backups: [BackupEntryDTO] = []
     @State private var loading = true
+    @State private var loadFailed = false
+    @State private var pendingRestore: BackupEntryDTO?
 
     var body: some View {
         NavigationStack {
@@ -409,10 +443,21 @@ private struct BackupsSheetView: View {
                 if loading {
                     ProgressView()
                         .frame(maxWidth: .infinity)
-                        .padding(.top, 60)
+                        .padding(.top, 24)
+                } else if loadFailed {
+                    ContentUnavailableView {
+                        Label("读取备份失败", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text("请检查网络或主机状态后重试。")
+                    } actions: {
+                        Button("重试") {
+                            Task { await loadBackups() }
+                        }
+                    }
+                    .padding(.top, 24)
                 } else if backups.isEmpty {
                     ContentUnavailableView("暂无备份", systemImage: "clock")
-                        .padding(.top, 60)
+                        .padding(.top, 24)
                 } else {
                     UUSAYCardGroup {
                         ForEach(Array(backups.enumerated()), id: \.element.id) { idx, b in
@@ -427,16 +472,17 @@ private struct BackupsSheetView: View {
                                 }
                                 Spacer()
                                 Button("还原") {
-                                    Task { await restore(b) }
+                                    pendingRestore = b
                                 }
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
+                                .frame(minHeight: 36)
                                 .background(Capsule().fill(Color.primary.opacity(0.08)))
+                                .contentShape(Capsule())
                                 .buttonStyle(.plain)
                             }
                             .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
+                            .padding(.vertical, 10)
                             if idx < backups.count - 1 {
                                 UUSAYCardDivider()
                             }
@@ -444,11 +490,43 @@ private struct BackupsSheetView: View {
                     }
                 }
             }
-            .task {
-                guard let api = store.api else { return }
-                backups = (try? await api.listBackups()) ?? []
-                loading = false
+            .confirmationDialog(
+                "还原「\(pendingRestore?.origPath ?? "")」的历史版本？",
+                isPresented: Binding(
+                    get: { pendingRestore != nil },
+                    set: { if !$0 { pendingRestore = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("还原", role: .destructive) {
+                    if let b = pendingRestore {
+                        pendingRestore = nil
+                        Task { await restore(b) }
+                    }
+                }
+                Button("取消", role: .cancel) { pendingRestore = nil }
+            } message: {
+                Text("原路径当前内容会被这份备份覆盖。")
             }
+            .task {
+                await loadBackups()
+            }
+        }
+    }
+
+    private func loadBackups() async {
+        guard let api = store.api else {
+            loading = false
+            loadFailed = true
+            return
+        }
+        loading = true
+        loadFailed = false
+        defer { loading = false }
+        do {
+            backups = try await api.listBackups()
+        } catch {
+            loadFailed = true
         }
     }
 

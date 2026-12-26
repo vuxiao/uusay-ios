@@ -9,6 +9,7 @@ public struct ProvidersView: View {
     @State private var fetchedModels: [String] = []
     @State private var selectedSet = Set<String>()
     @State private var isFetchingModels = false
+    @State private var pendingDelete: ProviderDTO?
 
     public init() {}
 
@@ -20,7 +21,7 @@ public struct ProvidersView: View {
         } content: {
             if store.providers.isEmpty {
                 ContentUnavailableView("暂未添加接口", systemImage: "cpu", description: Text("添加一个兼容 OpenAI 或 Anthropic 的接口后即可开始对话。"))
-                    .padding(.top, 60)
+                    .padding(.top, 24)
             } else {
                 ForEach(store.providers) { p in
                     UUSAYCardGroup {
@@ -79,17 +80,16 @@ public struct ProvidersView: View {
                                 Spacer()
 
                                 Button(role: .destructive) {
-                                    Task {
-                                        try? await store.api?.deleteProvider(id: p.id)
-                                        await store.refreshAll()
-                                    }
+                                    pendingDelete = p
                                 } label: {
                                     Image(systemName: "trash")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
-                                        .padding(8)
+                                        .frame(width: 36, height: 36)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("删除接口 \(p.name)")
                             }
                         }
                         .padding(16)
@@ -101,6 +101,24 @@ public struct ProvidersView: View {
             ProviderEditSheet(provider: nil) {
                 Task { await store.refreshAll() }
             }
+        }
+        .confirmationDialog(
+            "删除接口「\(pendingDelete?.name ?? "")」？",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) {
+                if let p = pendingDelete {
+                    pendingDelete = nil
+                    Task { await deleteProvider(p) }
+                }
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text("删除后该接口的密钥与配置会从主机移除，使用它的对话需要重新选择模型。")
         }
         .sheet(item: $editingProvider) { p in
             ProviderEditSheet(provider: p) {
@@ -125,10 +143,10 @@ public struct ProvidersView: View {
                     if isFetchingModels {
                         ProgressView("正在拉取上游模型...")
                             .frame(maxWidth: .infinity)
-                            .padding(.top, 60)
+                            .padding(.top, 24)
                     } else if fetchedModels.isEmpty {
                         ContentUnavailableView("未获取到模型", systemImage: "tray")
-                            .padding(.top, 60)
+                            .padding(.top, 24)
                     } else {
                         UUSAYCardGroup {
                             ForEach(Array(fetchedModels.enumerated()), id: \.element) { idx, m in
@@ -170,6 +188,17 @@ public struct ProvidersView: View {
             store.showToast(msg)
         } catch {
             store.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func deleteProvider(_ p: ProviderDTO) async {
+        guard let api = store.api else { return }
+        do {
+            try await api.deleteProvider(id: p.id)
+            await store.refreshAll()
+            store.showToast("已删除接口 \(p.name)")
+        } catch {
+            store.showToast("删除失败：\(error.localizedDescription)", isError: true)
         }
     }
 
@@ -325,9 +354,10 @@ private struct ProviderEditSheet: View {
                 selectedModels: provider?.selectedModels
             )
             onSaved()
+            store.showToast("已保存接口 \(name.trimmingCharacters(in: .whitespaces))")
             dismiss()
         } catch {
-            store.showToast(error.localizedDescription, isError: true)
+            store.showToast("保存失败：\(error.localizedDescription)", isError: true)
         }
     }
 }

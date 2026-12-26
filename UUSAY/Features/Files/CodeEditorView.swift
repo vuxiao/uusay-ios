@@ -76,6 +76,7 @@ public struct CodeEditorView: View {
                             .autocorrectionDisabled()
                             .disabled(!isWritable)
                             .padding(.horizontal, 10)
+                            .padding(.top, 4)
                             .scrollContentBackground(.hidden)
                     }
                 }
@@ -116,8 +117,10 @@ public struct CodeEditorView: View {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(.primary)
-                                .frame(width: 38, height: 38)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
+                        .accessibilityLabel("分享文件")
                     }
 
                     Menu {
@@ -146,7 +149,8 @@ public struct CodeEditorView: View {
                         Image(systemName: "ellipsis")
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(.primary)
-                            .frame(width: 38, height: 38)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
 
                     if !isBinary && imageData == nil && isWritable {
@@ -154,20 +158,21 @@ public struct CodeEditorView: View {
                             Task { await save(force: false) }
                         } label: {
                             if isSaving {
-                                ProgressView().controlSize(.small).frame(width: 44, height: 36)
+                                ProgressView().controlSize(.small).frame(width: 44, height: 44)
                             } else {
                                 Text("保存")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(isDirty ? .primary : .tertiary)
                                     .padding(.horizontal, 10)
-                                    .frame(height: 36)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                         }
                         .buttonStyle(.plain)
                         .disabled(!isDirty || isSaving)
                     }
                 }
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 2)
                 .uusayGlassCapsule(interactive: true)
                 }
             }
@@ -232,14 +237,17 @@ public struct CodeEditorView: View {
         guard let api = store.api else { return }
         isSaving = true
         defer { isSaving = false }
+        // 保存期间编辑器仍可继续输入：提交与落盘对应的是发起保存那一刻的文本快照，
+        // 写成功只把这份快照记为「已保存基线」，保存途中新敲的字仍保持未保存（脏）状态。
+        let snapshot = content
         do {
             let res = try await api.writeFile(
                 path: filePath,
-                content: content,
+                content: snapshot,
                 expectedSHA256: force ? nil : sha256,
                 force: force
             )
-            originalContent = content
+            originalContent = snapshot
             if let newSha = res.sha256 { sha256 = newSha }
             HapticsEngine.replyDone(store.prefs)
             store.showToast("已保存 \(fileName)")
