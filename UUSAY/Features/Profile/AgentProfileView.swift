@@ -385,7 +385,8 @@ public struct SkillsListView: View {
                         .font(.system(.body, design: .monospaced))
                         .padding(14)
                         .scrollContentBackground(.hidden)
-                        .safeAreaInset(edge: .top, spacing: 0) {
+                        .scrollEdgeEffectStyle(.soft, for: .top)
+                        .safeAreaBar(edge: .top) {
                             UUSAYUnifiedHeaderBar(title: editingSkill ?? "技能", leadingMode: .close) {
                                 Button {
                                     Task { await saveEditingSkill() }

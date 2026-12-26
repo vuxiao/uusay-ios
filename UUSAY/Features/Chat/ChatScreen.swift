@@ -88,9 +88,10 @@ public struct ChatScreen: View {
                     }
                 }
                 .scrollDismissesKeyboard(.interactively)
-                // Own Gaussian frosted bands live behind the top bar and the bottom composer;
-                // hide the native scroll edge effect (broken/transparent on iOS 27 .soft).
-                .scrollEdgeEffectHidden(true, for: .all)
+                // Native iOS 26/27 soft scroll edge effect: the system renders the
+                // progressive Gaussian blur behind the top bar and bottom composer
+                // because both are attached as safe-area bars below.
+                .scrollEdgeEffectStyle(.soft, for: .all)
                 // 只让「用户自己拖动/惯性滚动」改变贴底状态；键盘弹起、输入岛展开或
                 // 流式追加导致的内容位移不会被误判成「用户滑走了」，避免键盘弹起时不再自动回底。
                 .onScrollPhaseChange { _, newPhase in
@@ -126,10 +127,10 @@ public struct ChatScreen: View {
                     }
                     isInputFocused = false
                 }
-                .safeAreaInset(edge: .top, spacing: 0) {
+                .safeAreaBar(edge: .top) {
                     floatingTopBar
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
+                .safeAreaBar(edge: .bottom) {
                     bottomChrome(proxy: proxy)
                 }
                 .onChange(of: chat.messages.count) { _, _ in
@@ -254,10 +255,6 @@ public struct ChatScreen: View {
                     }
                 }
         }
-        // Space above the orb / island is the progressive fade-out tail of the Gaussian
-        // backdrop; the band itself continues behind the home indicator.
-        .padding(.top, 26)
-        .uusayBottomChromeBackdrop()
         .onChange(of: composerHeight) { _, _ in
             // Keep the conversation glued to the rising input island while the tray / input
             // grows or shrinks, using the same spring as the reveal.
@@ -463,8 +460,6 @@ public struct ChatScreen: View {
             .padding(.top, 4)
             .padding(.bottom, 8)
         }
-        .padding(.bottom, 20)
-        .uusayTopChromeBackdrop()
     }
 
     // MARK: - Calm Empty Draft State

@@ -119,9 +119,6 @@ public struct UUSAYUnifiedHeaderBar<Trailing: View>: View {
             .padding(.top, 4)
             .padding(.bottom, 8)
         }
-        // Breathing room below the controls doubles as the fade-out tail of the frosted bar.
-        .padding(.bottom, 20)
-        .uusayTopChromeBackdrop()
     }
 
     @ViewBuilder
@@ -236,11 +233,9 @@ public struct UUSAYUnifiedPage<Trailing: View, Content: View>: View {
                 .padding(.bottom, 16)
             }
             .scrollDismissesKeyboard(.interactively)
-            // We render our own guaranteed Gaussian frosted bar behind the floating header.
-            // (Native `.soft` scroll edge effect is fully transparent on iOS 27, which left
-            // text visibly colliding with the header controls.)
-            .scrollEdgeEffectHidden(true, for: .all)
-            .safeAreaInset(edge: .top, spacing: 0) {
+            // Native soft scroll edge effect rendered by the system behind the custom bar.
+            .scrollEdgeEffectStyle(.soft, for: .all)
+            .safeAreaBar(edge: .top) {
                 UUSAYUnifiedHeaderBar(title: title, leadingMode: leadingMode, trailing: trailing)
             }
 
