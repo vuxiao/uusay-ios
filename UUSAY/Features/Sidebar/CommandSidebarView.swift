@@ -7,8 +7,11 @@ public struct CommandSidebarView: View {
     @State private var renameTarget: SessionSummary?
     @State private var renameText = ""
     @State private var deleteTarget: SessionSummary?
+    private let floatingCard: Bool
 
-    public init() {}
+    public init(floatingCard: Bool = false) {
+        self.floatingCard = floatingCard
+    }
 
     private var allSessions: [SessionSummary] {
         store.nonEmptySessions
@@ -54,8 +57,10 @@ public struct CommandSidebarView: View {
 
     public var body: some View {
         ZStack(alignment: .bottom) {
-            UUSAYTheme.surfaceBackground(scheme)
-                .ignoresSafeArea()
+            if !floatingCard {
+                UUSAYTheme.surfaceBackground(scheme)
+                    .ignoresSafeArea()
+            }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {

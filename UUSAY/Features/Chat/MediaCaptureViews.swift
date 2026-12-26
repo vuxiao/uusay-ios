@@ -231,46 +231,74 @@ final class CameraHalfController: NSObject, ObservableObject, AVCapturePhotoCapt
     }
 }
 
-// MARK: - Reliable Files Picker (asCopy)
+// MARK: - Reliable Files Picker (direct UIKit presentation, asCopy)
 
-/// `UIDocumentPickerViewController(forOpeningContentTypes:asCopy: true)` copies the
-/// chosen document into the app's private container before handing back the URL.
-/// That guarantees ordinary file reads work in Release builds and for every File
-/// Provider (iCloud Drive, third-party providers), with no security-scope dance.
-struct DocumentPickerView: UIViewControllerRepresentable {
-    let allowsMultipleSelection: Bool
-    let onPick: (Result<[URL], Error>) -> Void
+/// `UIDocumentPickerViewController` is a standalone system view controller. Wrapping
+/// it as a child of a SwiftUI `.sheet` creates a double-modal hierarchy where the
+/// picker's Open/Done action can fail to return URLs on device. Presenting it
+/// directly from the key window's top view controller gives the picker its real
+/// navigation stack, Cancel/Open buttons and delegate callbacks.
+@MainActor
+final class DocumentPickerPresenter: NSObject, UIDocumentPickerDelegate {
+    private var completion: ((Result<[URL], Error>) -> Void)?
+    private var activePicker: UIDocumentPickerViewController?
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+    func present(allowsMultipleSelection: Bool, completion: @escaping (Result<[URL], Error>) -> Void) {
+        guard activePicker == nil else { return }
+        guard let presenter = Self.topViewController() else {
+            completion(.failure(DocumentPickerPresentationError.noPresenter))
+            return
+        }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
         picker.allowsMultipleSelection = allowsMultipleSelection
         picker.shouldShowFileExtensions = true
-        picker.delegate = context.coordinator
-        return picker
+        picker.delegate = self
+        activePicker = picker
+        self.completion = completion
+        presenter.present(picker, animated: true)
     }
 
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {
-        context.coordinator.parent = self
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        finish(.success(urls), controller: controller)
     }
 
-    @MainActor
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        var parent: DocumentPickerView
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        finish(.failure(CancellationError()), controller: controller)
+    }
 
-        init(_ parent: DocumentPickerView) {
-            self.parent = parent
+    private func finish(_ result: Result<[URL], Error>, controller: UIDocumentPickerViewController) {
+        let callback = completion
+        completion = nil
+        activePicker = nil
+        if controller.presentingViewController != nil {
+            controller.dismiss(animated: true) {
+                callback?(result)
+            }
+        } else {
+            DispatchQueue.main.async {
+                callback?(result)
+            }
         }
+    }
 
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            parent.onPick(.success(urls))
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap(\.windows)
+        let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
         }
+        return top
+    }
+}
 
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            parent.onPick(.failure(CancellationError()))
+enum DocumentPickerPresentationError: LocalizedError {
+    case noPresenter
+
+    var errorDescription: String? {
+        switch self {
+        case .noPresenter: return "当前无法打开文件选择器"
         }
     }
 }

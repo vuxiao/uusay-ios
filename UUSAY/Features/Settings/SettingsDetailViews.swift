@@ -17,9 +17,7 @@ public struct AppearanceSettingsView: View {
                     let selected = prefs.appearanceMode == mode
                     Button {
                         HapticsEngine.button(prefs, style: .soft)
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                            prefs.appearanceMode = mode
-                        }
+                        prefs.appearanceMode = mode
                     } label: {
                         VStack(spacing: 10) {
                             Image(systemName: mode.symbolName)

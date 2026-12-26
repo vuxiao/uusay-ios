@@ -127,7 +127,7 @@ public struct UUSAYUnifiedHeaderBar<Trailing: View>: View {
         case .sidebar:
             Button {
                 HapticsEngine.sidebar(store.prefs)
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                withAnimation(UUSAYMotion.reveal) {
                     store.isSidebarOpen.toggle()
                 }
             } label: {

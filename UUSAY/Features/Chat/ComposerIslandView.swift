@@ -25,8 +25,8 @@ public struct ComposerIslandView: View {
     @State private var showCamera = false
     @State private var showPhotosSheet = false
     @State private var showScanner = false
-    @State private var showFileImporter = false
     @State private var showHostFilePicker = false
+    @State private var documentPresenter = DocumentPickerPresenter()
     @State private var lightbox: LightboxTarget?
     @State private var cameraDetent: PresentationDetent = .fraction(0.62)
     @State private var photoSelection: [PhotosPickerItem] = []
@@ -34,9 +34,17 @@ public struct ComposerIslandView: View {
     @State private var restoreFocusAfterPicker = false
     @State private var isLoadingPhotos = false
 
-    // Press-and-hold voice gesture state
-    @State private var holdDetectTask: Task<Void, Never>?
-    @State private var didTriggerHold = false
+    // Permission popover keeps the composer engaged while the system menu opens.
+    @State private var permissionPickerPresented = false
+    @State private var restoreFocusAfterPermission = false
+
+    // Press-and-hold voice gesture state (UIKit pan recognizer survives row swaps).
+    @State private var holdStartedTask: Task<Void, Never>?
+    @State private var holdStartInFlight = false
+    @State private var pendingHoldRelease = false
+    @State private var isMicTouchDown = false
+    @State private var holdTriggered = false
+    @State private var voiceFlowActive = false
 
     public init(isInputFocused: FocusState<Bool>.Binding, isPlusExpanded: Binding<Bool>) {
         self._isInputFocused = isInputFocused
@@ -46,6 +54,10 @@ public struct ComposerIslandView: View {
     private static var revealSpring: Animation { UUSAYMotion.reveal }
     private static var contentSpring: Animation { UUSAYMotion.standard }
     private static let shellRadius: CGFloat = UUSAYRadius.xl
+    // Exact natural height of the tray: 64 tile + 12 + 44 chip row + 12 + 0.6
+    // divider + 12 spacing + 12 top + 8 bottom.
+    private static let trayHeight: CGFloat = UUSAYSize.tile + UUSAYSpacing.sm + UUSAYSize.control + UUSAYSpacing.sm + 0.6 + UUSAYSpacing.sm + UUSAYSpacing.xs
+    private static let voiceStatusHeight: CGFloat = 24
 
     private var shellShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: Self.shellRadius, style: .continuous)
@@ -62,7 +74,7 @@ public struct ComposerIslandView: View {
     /// Idle = short capsule (+ / text / mic). Focus, draft text, attachments,
     /// editing, streaming or the + tray reveal the wider permission/send controls.
     private var showsExpandedControls: Bool {
-        isInputFocused || store.chat.isEditing || canSend || isPlusExpanded || store.chat.isStreaming || store.voice.isRecording || keepControlsExpanded
+        isInputFocused || store.chat.isEditing || canSend || isPlusExpanded || store.chat.isStreaming || store.voice.isRecording || voiceFlowActive || keepControlsExpanded || permissionPickerPresented
     }
 
     public var body: some View {
@@ -74,21 +86,34 @@ public struct ComposerIslandView: View {
                 editBanner
             }
 
-            // The `+` tray is part of the same shell, revealed in place above the
-            // input row. No separate GlassEffectContainer/morph namespace: the
-            // glass background is a plain background of this VStack, so its shape
-            // always equals the laid-out content frame.
-            if isPlusExpanded {
-                integratedPlusTray
-                    .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .bottom)))
-            }
+            // The `+` tray lives INSIDE the same glass shell and is revealed by
+            // moving only the shell's TOP edge upward. The tray content is pinned to
+            // the input row and masks from its bottom, so nothing slides upward from
+            // below and the input row itself never moves.
+            integratedPlusTray
+                .frame(height: isPlusExpanded ? Self.trayHeight : 0, alignment: .bottom)
+                .clipped()
+                .opacity(isPlusExpanded ? 1 : 0)
+                .allowsHitTesting(isPlusExpanded)
+                .accessibilityHidden(!isPlusExpanded)
+
+            // Voice mode extends the same island upward with a slim status strip.
+            voiceStatusStrip
+                .frame(height: store.voice.isRecording ? Self.voiceStatusHeight : 0, alignment: .bottom)
+                .clipped()
+                .opacity(store.voice.isRecording ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(!store.voice.isRecording)
 
             // Attachment Thumbnail Preview Strip
             if !chat.attachments.isEmpty {
                 attachmentStrip
             }
 
-            // The single permanent input row: normal ↔ voice recording stays inside this same row.
+            // The normal row remains mounted underneath while recording, so the
+            // UIKit pan recognizer on the mic keeps receiving move/end events even
+            // after the voice row appears on top. This is what makes release-to-send
+            // and slide-up cancel reliable.
             inputRow
         }
         .uusayGlassRect(cornerRadius: Self.shellRadius, interactive: false)
@@ -97,15 +122,31 @@ public struct ComposerIslandView: View {
         .padding(.bottom, UUSAYSpacing.xs)
         .animation(Self.contentSpring, value: showsExpandedControls)
         .animation(Self.contentSpring, value: chat.attachments.count)
+        .animation(Self.contentSpring, value: store.voice.isRecording)
+        .onChange(of: store.voice.isRecording) { _, recording in
+            if !recording, !holdStartInFlight, !isMicTouchDown {
+                voiceFlowActive = false
+            }
+        }
+        .onChange(of: permissionPickerPresented) { _, presented in
+            if !presented, restoreFocusAfterPermission {
+                restoreFocusAfterPermission = false
+                Task { @MainActor in
+                    await Task.yield()
+                    isInputFocused = true
+                }
+            }
+        }
         .onChange(of: store.voice.autoCommittedText) { _, autoText in
             // 系统识别自行收尾时，把已识别出的文字自动落回输入框，避免语音条消失、内容丢失。
             guard let autoText, !autoText.isEmpty else { return }
             store.voice.autoCommittedText = nil
-            // 若识别是在按住说话期间自行收尾，语音行会立刻切回普通输入行；
-            // 这里同步复位长按状态，避免旧手势的 onEnded 不再到达而让下一次按住失灵。
-            holdDetectTask?.cancel()
-            holdDetectTask = nil
-            didTriggerHold = false
+            holdStartedTask?.cancel()
+            holdStartedTask = nil
+            holdTriggered = false
+            pendingHoldRelease = false
+            isMicTouchDown = false
+            voiceFlowActive = false
             let cur = store.chat.inputText
             store.chat.inputText = cur.isEmpty ? autoText : "\(cur) \(autoText)"
             if store.prefs.voiceAutoSend {
@@ -150,15 +191,6 @@ public struct ComposerIslandView: View {
                 }
             }
             .ignoresSafeArea()
-        }
-        // The Files picker copies each chosen document into the app container
-        // (asCopy: true). This bypasses provider security-scope failures that made
-        // Release builds silently drop the selection.
-        .sheet(isPresented: $showFileImporter, onDismiss: finishPickerPresentation) {
-            DocumentPickerView(allowsMultipleSelection: true) { result in
-                showFileImporter = false
-                handleFilePickerResult(result)
-            }
         }
         .sheet(isPresented: $showHostFilePicker, onDismiss: finishPickerPresentation) {
             HostFileQuickAttachSheet { filePath in
@@ -208,13 +240,17 @@ public struct ComposerIslandView: View {
 
     // MARK: - Single Permanent Input Row (Normal ↔ Voice)
 
-    @ViewBuilder
     private var inputRow: some View {
-        if store.voice.isRecording {
-            voiceRecordingRow
-        } else {
+        ZStack(alignment: .trailing) {
             normalInputRow
+                .opacity(store.voice.isRecording ? 0 : 1)
+                .accessibilityHidden(store.voice.isRecording)
+            if store.voice.isRecording {
+                voiceRecordingRow
+                    .transition(.opacity)
+            }
         }
+        .frame(minHeight: UUSAYSize.control + UUSAYSpacing.xs)
     }
 
     @ScaledMetric(relativeTo: .body) private var inputFontSize: CGFloat = 16
@@ -253,6 +289,10 @@ public struct ComposerIslandView: View {
 
             if showsExpandedControls && !chat.isEditing {
                 permissionChip
+                    .transition(.asymmetric(
+                        insertion: .scale(scale: 0.86, anchor: .bottomTrailing).combined(with: .opacity),
+                        removal: .opacity
+                    ))
                     .padding(.trailing, UUSAYSpacing.xxs)
             }
 
@@ -277,27 +317,13 @@ public struct ComposerIslandView: View {
         }
     }
 
-    // MARK: - Permission Chip (single source of truth for autonomy mode)
+    // MARK: - Permission Chip (popover keeps focus & expanded controls stable)
 
     private var permissionChip: some View {
-        Menu {
-            ForEach(AutonomyMode.allCases) { mode in
-                Button {
-                    Task { await store.setAutonomyMode(mode) }
-                } label: {
-                    Label(
-                        "\(mode.title) — \(mode.subtitle)",
-                        systemImage: store.autonomyMode == mode ? "checkmark" : mode.symbolName
-                    )
-                }
-            }
-            Divider()
-            Toggle(isOn: Binding(
-                get: { store.prefs.teamCollaborationEnabled },
-                set: { store.prefs.teamCollaborationEnabled = $0 }
-            )) {
-                Label("多代理协作模式", systemImage: "person.2")
-            }
+        Button {
+            HapticsEngine.button(store.prefs, style: .light)
+            restoreFocusAfterPermission = isInputFocused
+            permissionPickerPresented = true
         } label: {
             HStack(spacing: UUSAYSpacing.xxs) {
                 Image(systemName: store.rootTakeoverActive ? "flame.fill" : store.autonomyMode.symbolName)
@@ -314,7 +340,73 @@ public struct ComposerIslandView: View {
             .frame(height: UUSAYSize.control, alignment: .center)
             .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .popover(isPresented: $permissionPickerPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
+            permissionPopover
+                .presentationCompactAdaptation(.popover)
+        }
         .accessibilityLabel("切换权限模式")
+    }
+
+    private var permissionPopover: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("权限模式")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, UUSAYSpacing.sm)
+                .padding(.top, UUSAYSpacing.sm)
+                .padding(.bottom, UUSAYSpacing.xs)
+
+            ForEach(AutonomyMode.allCases) { mode in
+                Button {
+                    HapticsEngine.button(store.prefs, style: .light)
+                    permissionPickerPresented = false
+                    Task { await store.setAutonomyMode(mode) }
+                } label: {
+                    HStack(spacing: UUSAYSpacing.sm) {
+                        Image(systemName: mode.symbolName)
+                            .frame(width: UUSAYSize.icon16, height: UUSAYSize.icon16)
+                            .foregroundStyle(store.autonomyMode == mode ? permColor : .secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(mode.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text(mode.subtitle)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: UUSAYSpacing.xs)
+                        if store.autonomyMode == mode {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(permColor)
+                        }
+                    }
+                    .padding(.horizontal, UUSAYSpacing.sm)
+                    .frame(minHeight: UUSAYSize.control)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Rectangle()
+                .fill(UUSAYTheme.hairline(scheme))
+                .frame(height: 0.6)
+                .padding(.vertical, UUSAYSpacing.xxs)
+
+            Toggle(isOn: Binding(
+                get: { store.prefs.teamCollaborationEnabled },
+                set: { store.prefs.teamCollaborationEnabled = $0 }
+            )) {
+                Label("多代理协作模式", systemImage: "person.2")
+                    .font(.subheadline)
+            }
+            .tint(permColor)
+            .padding(.horizontal, UUSAYSpacing.sm)
+            .frame(minHeight: UUSAYSize.control)
+        }
+        .padding(.bottom, UUSAYSpacing.xs)
+        .frame(width: 286)
     }
 
     // MARK: - `+` Tray (inside the very same shell, natural height)
@@ -340,7 +432,7 @@ public struct ComposerIslandView: View {
 
                 trayTile("文件", symbol: "paperclip") {
                     beginPickerPresentation()
-                    showFileImporter = true
+                    presentDocumentPicker()
                 }
             }
 
@@ -448,72 +540,26 @@ public struct ComposerIslandView: View {
     // MARK: - Action Orbs & Dual-Mode Mic (Tap OR Press-and-Hold + Slide-Up Cancel)
 
     private var micControlButton: some View {
-        Image(systemName: "mic")
-            .font(.system(size: UUSAYSize.icon16, weight: .medium))
-            .foregroundStyle(.primary)
-            .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-            .contentShape(Circle())
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction {
-                Task { await startTapVoice() }
-            }
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { val in
-                        if holdDetectTask == nil && !didTriggerHold {
-                            holdDetectTask = Task { @MainActor in
-                                try? await Task.sleep(for: .milliseconds(260))
-                                guard !Task.isCancelled else { return }
-                                didTriggerHold = true
-                                closePlus()
-                                isInputFocused = false
-                                HapticsEngine.voice(store.prefs)
-                                let ok = await store.voice.start(localeIdentifier: store.prefs.voiceLocale, holdMode: true)
-                                if !ok {
-                                    if let err = store.voice.errorMessage {
-                                        store.showToast(err, isError: true)
-                                    }
-                                    return
-                                }
-                                // 手指在首次授权弹窗 / 启动期间已经松开：不能把录音留在后台空转，
-                                // 有识别结果就直接发送，没有就取消。
-                                if !didTriggerHold && store.voice.isHoldMode {
-                                    if store.voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                        store.voice.cancel()
-                                    } else {
-                                        finishVoice(forceAutoSend: true)
-                                    }
-                                }
-                            }
-                        }
-                        if store.voice.isRecording && store.voice.isHoldMode {
-                            let canceling = val.translation.height < -52
-                            if canceling != store.voice.isCancelingHold {
-                                store.voice.isCancelingHold = canceling
-                                HapticsEngine.button(store.prefs, style: .light)
-                            }
-                        }
-                    }
-                    .onEnded { _ in
-                        holdDetectTask?.cancel()
-                        holdDetectTask = nil
-                        if didTriggerHold {
-                            didTriggerHold = false
-                            if store.voice.isRecording {
-                                if store.voice.isCancelingHold {
-                                    store.voice.cancel()
-                                    store.showToast("已取消语音")
-                                } else {
-                                    finishVoice(forceAutoSend: true)
-                                }
-                            }
-                        } else {
-                            // Short tap -> hands-free live dictation
-                            Task { await startTapVoice() }
-                        }
-                    }
+        ZStack {
+            Image(systemName: "mic")
+                .font(.system(size: UUSAYSize.icon16, weight: .medium))
+                .foregroundStyle(.primary)
+            MicHoldGestureView(
+                onBegan: micTouchBegan,
+                onMoved: micTouchMoved,
+                onEnded: micTouchEnded,
+                onCancelled: micTouchCancelled
             )
-            .accessibilityLabel("轻点听写或按住说话")
+            .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+        }
+        .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+        .contentShape(Circle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("轻点听写或按住说话")
+        .accessibilityAction {
+            Task { await startTapVoice() }
+        }
     }
 
     private func sendOrbButton(enabled: Bool) -> some View {
@@ -576,6 +622,29 @@ public struct ComposerIslandView: View {
         .accessibilityLabel("停止生成")
     }
 
+    // MARK: - Voice Status Strip (extends the island upward while recording)
+
+    private var voiceStatusStrip: some View {
+        let canceling = store.voice.isCancelingHold
+        return HStack(spacing: UUSAYSpacing.xs) {
+            Circle()
+                .fill(canceling ? Color.red : store.prefs.accentTheme.color)
+                .frame(width: 6, height: 6)
+            Text(
+                store.voice.isHoldMode
+                    ? (canceling ? "松开取消" : "松开发送 · 上滑取消")
+                    : "正在聆听，完成后点确认"
+            )
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(canceling ? Color.red : Color.secondary)
+            .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, UUSAYSpacing.sm)
+        .padding(.top, UUSAYSpacing.xs)
+        .frame(height: Self.voiceStatusHeight, alignment: .topLeading)
+    }
+
     // MARK: - Voice Recording Row (same shell, same row, same 48pt height)
 
     private var voiceRecordingRow: some View {
@@ -585,6 +654,8 @@ public struct ComposerIslandView: View {
             Button {
                 HapticsEngine.voice(store.prefs)
                 store.voice.cancel()
+                store.voice.isCancelingHold = false
+                voiceFlowActive = false
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 14, weight: .semibold))
@@ -610,14 +681,12 @@ public struct ComposerIslandView: View {
                 .clipped()
 
                 Text(
-                    canceling
-                        ? "松开发送，上滑取消"
-                        : (store.voice.transcript.isEmpty
-                            ? (store.voice.isHoldMode ? "松开发送，上滑取消..." : "正在聆听...")
-                            : store.voice.transcript)
+                    store.voice.transcript.isEmpty
+                        ? (store.voice.isHoldMode ? "正在说话…" : "正在聆听…")
+                        : store.voice.transcript
                 )
                 .font(.system(size: 15 * store.prefs.textScale))
-                .foregroundStyle(canceling ? .red : (store.voice.transcript.isEmpty ? .secondary : .primary))
+                .foregroundStyle(store.voice.transcript.isEmpty ? .secondary : .primary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -640,6 +709,8 @@ public struct ComposerIslandView: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .frame(minHeight: 48)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     // MARK: - Attachment Preview Strip
@@ -715,6 +786,13 @@ public struct ComposerIslandView: View {
         Task { @MainActor in
             await Task.yield()
             isInputFocused = true
+        }
+    }
+
+    private func presentDocumentPicker() {
+        documentPresenter.present(allowsMultipleSelection: true) { result in
+            finishPickerPresentation()
+            handleFilePickerResult(result)
         }
     }
 
@@ -810,29 +888,188 @@ public struct ComposerIslandView: View {
         }
     }
 
+    // MARK: - Voice State Machine (touch down → hold → release / slide cancel)
+
+    private func micTouchBegan() {
+        guard !store.voice.isRecording, !holdStartInFlight else { return }
+        isMicTouchDown = true
+        holdTriggered = false
+        pendingHoldRelease = false
+        voiceFlowActive = true
+        holdStartedTask?.cancel()
+        holdStartedTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled, isMicTouchDown else { return }
+            holdTriggered = true
+            HapticsEngine.voice(store.prefs)
+            await beginVoice(holdMode: true)
+        }
+    }
+
+    private func micTouchMoved(_ translationY: CGFloat) {
+        guard store.voice.isRecording, store.voice.isHoldMode else { return }
+        let canceling = translationY < -56
+        if canceling != store.voice.isCancelingHold {
+            withAnimation(UUSAYMotion.quick) {
+                store.voice.isCancelingHold = canceling
+            }
+            HapticsEngine.button(store.prefs, style: .light)
+        }
+    }
+
+    private func micTouchEnded() {
+        guard isMicTouchDown else { return }
+        isMicTouchDown = false
+        holdStartedTask?.cancel()
+        holdStartedTask = nil
+        let wasHold = holdTriggered
+        holdTriggered = false
+        if wasHold {
+            if holdStartInFlight {
+                pendingHoldRelease = true
+                return
+            }
+            if store.voice.isRecording {
+                if store.voice.isCancelingHold {
+                    store.voice.cancel()
+                    store.voice.isCancelingHold = false
+                    voiceFlowActive = false
+                    store.showToast("已取消语音")
+                } else {
+                    finishVoice(forceAutoSend: true)
+                }
+            } else {
+                pendingHoldRelease = true
+            }
+        } else {
+            Task { await startTapVoice() }
+        }
+    }
+
+    private func micTouchCancelled() {
+        isMicTouchDown = false
+        holdStartedTask?.cancel()
+        holdStartedTask = nil
+        holdTriggered = false
+        pendingHoldRelease = false
+        if store.voice.isRecording {
+            store.voice.cancel()
+            store.voice.isCancelingHold = false
+            store.showToast("已取消语音")
+        }
+        if !holdStartInFlight {
+            voiceFlowActive = false
+        }
+    }
+
     private func startTapVoice() async {
+        voiceFlowActive = true
+        HapticsEngine.voice(store.prefs)
+        await beginVoice(holdMode: false)
+    }
+
+    private func beginVoice(holdMode: Bool) async {
         closePlus()
         isInputFocused = false
-        HapticsEngine.voice(store.prefs)
-        let ok = await store.voice.start(localeIdentifier: store.prefs.voiceLocale, holdMode: false)
-        if !ok, let err = store.voice.errorMessage {
-            store.showToast(err, isError: true)
+        holdStartInFlight = true
+        let ok = await store.voice.start(localeIdentifier: store.prefs.voiceLocale, holdMode: holdMode)
+        holdStartInFlight = false
+        if !ok {
+            pendingHoldRelease = false
+            voiceFlowActive = false
+            if let err = store.voice.errorMessage {
+                store.showToast(err, isError: true)
+            }
+            return
+        }
+        guard holdMode else { return }
+        // Finger lifted while microphone permission / engine startup was still in flight.
+        if pendingHoldRelease || !isMicTouchDown {
+            pendingHoldRelease = false
+            guard store.voice.isHoldMode else { return }
+            if store.voice.isCancelingHold {
+                store.voice.cancel()
+                store.voice.isCancelingHold = false
+                voiceFlowActive = false
+                store.showToast("已取消语音")
+            } else if !store.voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                finishVoice(forceAutoSend: true)
+            } else {
+                store.voice.cancel()
+                voiceFlowActive = false
+            }
         }
     }
 
     private func finishVoice(forceAutoSend: Bool) {
         let text = store.voice.stop()
-        if !text.isEmpty {
-            let cur = store.chat.inputText
-            store.chat.inputText = cur.isEmpty ? text : "\(cur) \(text)"
-            if forceAutoSend || store.prefs.voiceAutoSend {
-                Task { await store.chat.send(store: store) }
-            } else {
-                isInputFocused = true
+        store.voice.isCancelingHold = false
+        voiceFlowActive = false
+        if text.isEmpty {
+            if forceAutoSend {
+                store.showToast("没有识别到语音内容", isError: true)
+            }
+            return
+        }
+        let cur = store.chat.inputText
+        store.chat.inputText = cur.isEmpty ? text : "\(cur) \(text)"
+        if forceAutoSend || store.prefs.voiceAutoSend {
+            Task { await store.chat.send(store: store) }
+        } else {
+            isInputFocused = true
+        }
+    }
+
+}
+
+/// UIKit pan recognizer is attached to the always-mounted normal mic slot. It fires
+/// immediately on touch-down, keeps reporting movement/ended after the voice row
+/// replaces the normal row, and never loses the release event to a SwiftUI state swap.
+private struct MicHoldGestureView: UIViewRepresentable {
+    let onBegan: () -> Void
+    let onMoved: (CGFloat) -> Void
+    let onEnded: () -> Void
+    let onCancelled: () -> Void
+
+    final class Coordinator: NSObject {
+        var parent: MicHoldGestureView
+        init(_ parent: MicHoldGestureView) { self.parent = parent }
+
+        @objc func handlePan(_ recognizer: UIPanGestureRecognizer) {
+            switch recognizer.state {
+            case .began:
+                parent.onBegan()
+            case .changed:
+                let translation = recognizer.translation(in: recognizer.view)
+                parent.onMoved(translation.y)
+            case .ended:
+                parent.onEnded()
+            case .cancelled, .failed:
+                parent.onCancelled()
+            default:
+                break
             }
         }
     }
 
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.minimumNumberOfTouches = 1
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = false
+        pan.delaysTouchesBegan = false
+        view.addGestureRecognizer(pan)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
 }
 
 private struct AttachmentThumbnailView: View {
