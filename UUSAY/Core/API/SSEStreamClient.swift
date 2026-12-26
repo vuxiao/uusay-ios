@@ -132,7 +132,7 @@ public enum SSEStreamClient {
         if trimmed == "[DONE]" { return .done(ok: true) }
         if trimmed.isEmpty { return nil }
 
-        var eventName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let eventName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let jsonData = trimmed.data(using: .utf8)
         let value = jsonData.flatMap { try? decoder.decode(JSONValue.self, from: $0) }
 

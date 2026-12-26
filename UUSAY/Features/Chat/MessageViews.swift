@@ -739,7 +739,7 @@ extension MessageRowView: Equatable {
     /// perform the same action for the same message id. Environment prefs
     /// (theme, text scale, chat style) are observed inside the row and still
     /// invalidate it independently.
-    public static func == (lhs: MessageRowView, rhs: MessageRowView) -> Bool {
+    public nonisolated static func == (lhs: MessageRowView, rhs: MessageRowView) -> Bool {
         lhs.message == rhs.message
     }
 }
