@@ -427,3 +427,66 @@ public struct UUSAYRowContent: View {
         .contentShape(Rectangle())
     }
 }
+
+// MARK: - Stable Window Top Inset (immune to keyboard-driven safe-area shifts)
+
+/// Reports the key window's physical top safe area (status bar / Dynamic Island).
+/// SwiftUI's own top safe area can shrink by ~19pt while the software keyboard is
+/// up, which dragged the chat top bar upward. Anchoring the top bar to this value
+/// on a full-screen canvas keeps it pinned to the same pixel in both states.
+public struct WindowTopInsetProbe: View {
+    public let onChange: (CGFloat) -> Void
+
+    public init(onChange: @escaping (CGFloat) -> Void) {
+        self.onChange = onChange
+    }
+
+    public static func current() -> CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow })?
+            .safeAreaInsets.top ?? 0
+    }
+
+    public var body: some View {
+        ProbeRepresentable(onChange: onChange)
+            .frame(width: 1, height: 1)
+            .opacity(0.01)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private struct ProbeRepresentable: UIViewRepresentable {
+        let onChange: (CGFloat) -> Void
+
+        func makeUIView(context: Context) -> ProbeView {
+            let view = ProbeView()
+            view.onChange = onChange
+            return view
+        }
+
+        func updateUIView(_ uiView: ProbeView, context: Context) {
+            uiView.onChange = onChange
+            uiView.report()
+        }
+
+        final class ProbeView: UIView {
+            var onChange: ((CGFloat) -> Void)?
+            private var last: CGFloat = -1
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                DispatchQueue.main.async { [weak self] in self?.report() }
+            }
+
+            func report() {
+                guard let window else { return }
+                let top = max(window.safeAreaInsets.top, WindowTopInsetProbe.current())
+                guard top > 0, abs(top - last) > 0.5 else { return }
+                last = top
+                DispatchQueue.main.async { [weak self] in self?.onChange?(top) }
+            }
+        }
+    }
+}

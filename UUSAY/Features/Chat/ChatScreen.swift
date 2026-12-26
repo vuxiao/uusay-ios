@@ -26,6 +26,7 @@ public struct ChatScreen: View {
     @State private var renameText = ""
     @State private var showDeleteConfirm = false
     @State private var currentSessionIdForDeletion: String?
+    @State private var windowTopInset: CGFloat = WindowTopInsetProbe.current()
 
     public init() {}
 
@@ -117,6 +118,7 @@ public struct ChatScreen: View {
             // starts at the status-bar inset, and keeping the bar out of
             // safeAreaBar stops iOS 26/27 from lifting it when the keyboard shows.
             floatingTopBar
+                .padding(.top, windowTopInset)
                 .frame(maxWidth: .infinity, alignment: .top)
                 .zIndex(31)
 
@@ -139,6 +141,13 @@ public struct ChatScreen: View {
         // status-bar inset as soon as the keyboard appeared; the composer still
         // lifts itself explicitly via keyboardLift below.
         .ignoresSafeArea(.keyboard)
+        // Lay the chat out on the full physical canvas and pin the top bar with
+        // the stable window inset above; SwiftUI's own top safe area changes
+        // when the keyboard appears and would otherwise lift the bar.
+        .ignoresSafeArea(.container, edges: .top)
+        .background(WindowTopInsetProbe { top in
+            windowTopInset = max(windowTopInset, top)
+        })
         .onChange(of: chat.sessionId) { _, _ in
             scrollModel.scrollPosition = ScrollPosition(edge: .bottom)
             scrollModel.bottomDistance = 0
