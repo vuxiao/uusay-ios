@@ -334,6 +334,7 @@ public struct ComposerIslandView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isPlusExpanded ? "收起功能面板" : "展开附件与快捷功能")
+            .accessibilityIdentifier("composer.plus")
 
             TextField(
                 chat.isEditing
@@ -345,6 +346,7 @@ public struct ComposerIslandView: View {
             .lineLimit(1...6)
             .font(.system(size: inputFontSize * store.prefs.textScale))
             .focused($isInputFocused)
+            .accessibilityIdentifier("composer.input")
             .submitLabel(.return)
             .padding(.vertical, UUSAYSpacing.sm)
             .frame(minHeight: UUSAYSize.control)

@@ -107,7 +107,9 @@ public final class AppStore {
             // 只有设备确实具备密码/生物识别能力时才上锁，避免无密码设备被永久锁死在封面。
             self.isLocked = prefs.faceIDLockEnabled && BiometricAuth.canUseBiometrics()
             loadSWRCache(nodeId: picked.id)
-        } else {
+        } else if !ProcessInfo.processInfo.arguments.contains("-uitest-skip-connect") {
+            // UI-verification launches with no saved node go straight to the
+            // empty chat canvas instead of the blocking connect sheet.
             self.showConnectSheet = true
         }
         startNetworkMonitor()

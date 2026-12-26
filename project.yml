@@ -76,10 +76,29 @@ targets:
         NSFaceIDUsageDescription: "用于保护你的服务器连接密钥与本地操作安全。"
         ITSAppUsesNonExemptEncryption: false
 
+  UUSAYUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: UUSAYUITests
+    dependencies:
+      - target: UUSAY
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.uusay.agent.uitests
+        TEST_TARGET_NAME: UUSAY
+        GENERATE_INFOPLIST_FILE: "YES"
+        SWIFT_VERSION: "6.0"
+
 schemes:
   UUSAY:
     build:
       targets:
         UUSAY: all
+        UUSAYUITests: [test]
+    test:
+      targets:
+        - UUSAYUITests
     archive:
       config: Release
