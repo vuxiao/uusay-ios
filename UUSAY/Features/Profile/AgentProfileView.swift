@@ -44,14 +44,14 @@ public struct AgentProfileView: View {
                 }
                 .buttonStyle(.plain)
 
-                UUSAYCardDivider(leadingInset: 54)
+                UUSAYCardDivider(leadingInset: 52)
 
                 NavigationLink(value: AppDestination.memory) {
                     UUSAYRowContent(icon: "brain", title: "记忆与人设", showsChevron: true)
                 }
                 .buttonStyle(.plain)
 
-                UUSAYCardDivider(leadingInset: 54)
+                UUSAYCardDivider(leadingInset: 52)
 
                 NavigationLink(value: AppDestination.skills) {
                     UUSAYRowContent(icon: "cube", title: "技能库", showsChevron: true)
@@ -95,14 +95,14 @@ public struct AgentProfileView: View {
                 }
                 .buttonStyle(.plain)
 
-                UUSAYCardDivider(leadingInset: 54)
+                UUSAYCardDivider(leadingInset: 52)
 
                 NavigationLink(value: AppDestination.ledger) {
                     UUSAYRowContent(icon: "list.bullet.rectangle", title: "操作账本", showsChevron: true)
                 }
                 .buttonStyle(.plain)
 
-                UUSAYCardDivider(leadingInset: 54)
+                UUSAYCardDivider(leadingInset: 52)
 
                 NavigationLink(value: AppDestination.hostHealth) {
                     UUSAYRowContent(icon: "waveform.path.ecg", title: "主机状态", showsChevron: true)
@@ -355,7 +355,7 @@ public struct SkillsListView: View {
                             }
                         }
                         if idx < skills.count - 1 {
-                            UUSAYCardDivider(leadingInset: 54)
+                            UUSAYCardDivider(leadingInset: 52)
                         }
                     }
                 }

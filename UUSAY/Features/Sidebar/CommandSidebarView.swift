@@ -490,7 +490,7 @@ public struct SidebarSearchOverlay: View {
                                     }
                                     .buttonStyle(.plain)
                                     if idx < matchedWorkspaces.count - 1 {
-                                        UUSAYCardDivider(leadingInset: 54)
+                                        UUSAYCardDivider(leadingInset: 52)
                                     }
                                 }
                             }
@@ -512,7 +512,7 @@ public struct SidebarSearchOverlay: View {
                                     }
                                     .buttonStyle(.plain)
                                     if idx < matchedSessions.count - 1 {
-                                        UUSAYCardDivider(leadingInset: 54)
+                                        UUSAYCardDivider(leadingInset: 52)
                                     }
                                 }
                             }

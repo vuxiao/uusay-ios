@@ -89,6 +89,7 @@ public struct MessageRowView: View {
                         }
                     }
                 }
+                .scrollIndicators(.hidden)
             }
 
             SelectableTextView(
@@ -194,6 +195,7 @@ public struct MessageRowView: View {
                         }
                     }
                 }
+                .scrollIndicators(.hidden)
             }
 
             if !message.isStreaming && !message.content.isEmpty {
@@ -454,6 +456,7 @@ public struct InlineApprovalCardView: View {
                         .foregroundStyle(.secondary)
                         .padding(8)
                 }
+                .scrollIndicators(.hidden)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(UUSAYTheme.subtleFill(scheme))
@@ -653,6 +656,7 @@ public struct AdaptiveCodeBlockView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     textView
                 }
+                .scrollIndicators(.hidden)
             }
         }
         .background(scheme == .dark ? Color(white: 0.08) : Color(red: 0.97, green: 0.975, blue: 0.985))
@@ -703,5 +707,9 @@ private struct MarkdownTableView: View {
             }
             .padding(.horizontal, 4)
         }
+        .scrollIndicators(.hidden)
+        // A table is a layout block, not a second scroll container in the message
+        // viewport; clip its bounds so no scroll chrome can leak outside it.
+        .clipped()
     }
 }

@@ -29,7 +29,10 @@ public struct ComposerIslandView: View {
     @State private var showHostFilePicker = false
     @State private var lightbox: LightboxTarget?
     @State private var cameraDetent: PresentationDetent = .fraction(0.62)
-    @State private var photosDetent: PresentationDetent = .fraction(0.72)
+    @State private var photoSelection: [PhotosPickerItem] = []
+    @State private var keepControlsExpanded = false
+    @State private var restoreFocusAfterPicker = false
+    @State private var isLoadingPhotos = false
 
     // Press-and-hold voice gesture state
     @State private var holdDetectTask: Task<Void, Never>?
@@ -40,9 +43,9 @@ public struct ComposerIslandView: View {
         self._isPlusExpanded = isPlusExpanded
     }
 
-    private static var revealSpring: Animation { .spring(response: 0.38, dampingFraction: 0.86) }
-    private static var contentSpring: Animation { .snappy(duration: 0.26, extraBounce: 0.02) }
-    private static let shellRadius: CGFloat = 28
+    private static var revealSpring: Animation { UUSAYMotion.reveal }
+    private static var contentSpring: Animation { UUSAYMotion.standard }
+    private static let shellRadius: CGFloat = UUSAYRadius.xl
 
     private var shellShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: Self.shellRadius, style: .continuous)
@@ -59,7 +62,7 @@ public struct ComposerIslandView: View {
     /// Idle = short capsule (+ / text / mic). Focus, draft text, attachments,
     /// editing, streaming or the + tray reveal the wider permission/send controls.
     private var showsExpandedControls: Bool {
-        isInputFocused || store.chat.isEditing || canSend || isPlusExpanded || store.chat.isStreaming || store.voice.isRecording
+        isInputFocused || store.chat.isEditing || canSend || isPlusExpanded || store.chat.isStreaming || store.voice.isRecording || keepControlsExpanded
     }
 
     public var body: some View {
@@ -77,23 +80,21 @@ public struct ComposerIslandView: View {
             // always equals the laid-out content frame.
             if isPlusExpanded {
                 integratedPlusTray
-                    .transition(.opacity)
+                    .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .bottom)))
             }
 
             // Attachment Thumbnail Preview Strip
             if !chat.attachments.isEmpty {
                 attachmentStrip
-                    .padding(.top, 6)
-                    .padding(.bottom, 8)
             }
 
             // The single permanent input row: normal ↔ voice recording stays inside this same row.
             inputRow
         }
         .uusayGlassRect(cornerRadius: Self.shellRadius, interactive: false)
-        .padding(.horizontal, showsExpandedControls ? 12 : 44)
-        .padding(.top, 2)
-        .padding(.bottom, 4)
+        .padding(.horizontal, showsExpandedControls ? UUSAYSpacing.sm : UUSAYSpacing.xxl)
+        .padding(.top, UUSAYSpacing.xxs)
+        .padding(.bottom, UUSAYSpacing.xs)
         .animation(Self.contentSpring, value: showsExpandedControls)
         .animation(Self.contentSpring, value: chat.attachments.count)
         .onChange(of: store.voice.autoCommittedText) { _, autoText in
@@ -113,31 +114,35 @@ public struct ComposerIslandView: View {
                 isInputFocused = true
             }
         }
-        .sheet(isPresented: $showCamera, onDismiss: { closePlus() }) {
+        .sheet(isPresented: $showCamera, onDismiss: finishPickerPresentation) {
             CameraHalfSheetView { data, name in
                 store.chat.attachments.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
             }
             .presentationDetents([.fraction(0.62), .large], selection: $cameraDetent)
-            .presentationCornerRadius(40)
+            .presentationCornerRadius(UUSAYRadius.xxl)
             .presentationDragIndicator(.hidden)
             .presentationBackground(.black)
             .navigationTransition(.zoom(sourceID: "camera-entry", in: mediaNS))
         }
-        .sheet(isPresented: $showPhotosSheet, onDismiss: { closePlus() }) {
-            NativePhotoPickerSheet(
-                onPick: { attachments in
-                    store.chat.attachments.append(contentsOf: attachments)
-                },
-                onClose: {
-                    showPhotosSheet = false
-                }
-            )
-            .presentationDetents([.fraction(0.75), .large], selection: $photosDetent)
-            .presentationCornerRadius(40)
-            .presentationDragIndicator(.visible)
-            .navigationTransition(.zoom(sourceID: "photos-entry", in: mediaNS))
+        // Native system Photos picker sheet: Cancel/Add, search, albums, privacy
+        // prompt, Face ID unlock and interactive swipe-to-dismiss are all supplied
+        // by the system. Do not embed it in a custom detent sheet.
+        .photosPicker(
+            isPresented: $showPhotosSheet,
+            selection: $photoSelection,
+            maxSelectionCount: 10,
+            selectionBehavior: .default,
+            matching: .images,
+            preferredItemEncoding: .current
+        )
+        .onChange(of: showPhotosSheet) { _, presented in
+            if !presented { finishPickerPresentation() }
         }
-        .fullScreenCover(isPresented: $showScanner) {
+        .onChange(of: photoSelection) { _, items in
+            guard !items.isEmpty else { return }
+            loadSelectedPhotos(items)
+        }
+        .fullScreenCover(isPresented: $showScanner, onDismiss: finishPickerPresentation) {
             DocumentScannerView { pages in
                 for (idx, data) in pages.enumerated() {
                     let name = "scan_\(Int(Date().timeIntervalSince1970))_\(idx + 1).jpg"
@@ -146,50 +151,23 @@ public struct ComposerIslandView: View {
             }
             .ignoresSafeArea()
         }
-        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result {
-                var failedCount = 0
-                for url in urls {
-                    let access = url.startAccessingSecurityScopedResource()
-                    defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    guard let raw = try? Data(contentsOf: url) else {
-                        failedCount += 1
-                        continue
-                    }
-                    let name = url.lastPathComponent
-                    let ext = url.pathExtension.lowercased()
-                    let isImg = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].contains(ext)
-                    // 从「文件」App 选的 HEIC/大图同样统一转成缩放后的 JPEG，避免各上游对 HEIC 支持不一致。
-                    if isImg, let jpeg = UIImage(data: raw)?.uusayJPEGData() {
-                        let base = url.deletingPathExtension().lastPathComponent
-                        store.chat.attachments.append(PendingAttachment(
-                            filename: "\(base).jpg",
-                            data: jpeg,
-                            isImage: true,
-                            mimeType: "image/jpeg"
-                        ))
-                    } else {
-                        store.chat.attachments.append(PendingAttachment(
-                            filename: name,
-                            data: raw,
-                            isImage: isImg,
-                            mimeType: isImg ? "image/\(ext == "jpg" ? "jpeg" : ext)" : "application/octet-stream"
-                        ))
-                    }
-                }
-                if failedCount > 0 {
-                    store.showToast("有 \(failedCount) 个文件无法读取，已跳过", isError: true)
-                }
+        // The Files picker copies each chosen document into the app container
+        // (asCopy: true). This bypasses provider security-scope failures that made
+        // Release builds silently drop the selection.
+        .sheet(isPresented: $showFileImporter, onDismiss: finishPickerPresentation) {
+            DocumentPickerView(allowsMultipleSelection: true) { result in
+                showFileImporter = false
+                handleFilePickerResult(result)
             }
         }
-        .sheet(isPresented: $showHostFilePicker) {
+        .sheet(isPresented: $showHostFilePicker, onDismiss: finishPickerPresentation) {
             HostFileQuickAttachSheet { filePath in
                 let cur = store.chat.inputText
                 store.chat.inputText = cur.isEmpty ? "请查看主机文件 `\(filePath)` 并分析：" : "\(cur) `\(filePath)`"
                 isInputFocused = true
             }
         }
-        .fullScreenCover(item: $lightbox) { target in
+        .fullScreenCover(item: $lightbox, onDismiss: finishPickerPresentation) { target in
             ImageLightboxView(data: target.data, filename: target.name)
         }
     }
@@ -197,10 +175,10 @@ public struct ComposerIslandView: View {
     // MARK: - Edit Banner (Doubao Ref Photo 1)
 
     private var editBanner: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: UUSAYSpacing.xs) {
             Capsule()
                 .fill(store.prefs.accentTheme.color)
-                .frame(width: 3, height: 14)
+                .frame(width: 4, height: UUSAYSpacing.md)
             Text("修改消息")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -215,17 +193,17 @@ public struct ComposerIslandView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
+                    .frame(width: UUSAYSize.icon24, height: UUSAYSize.icon24)
                     .background(Circle().fill(UUSAYTheme.subtleFill(scheme)))
-                    .frame(width: 36, height: 36)
+                    .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("取消修改")
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
-        .padding(.bottom, 2)
+        .padding(.horizontal, UUSAYSpacing.md)
+        .padding(.top, UUSAYSpacing.sm)
+        .padding(.bottom, UUSAYSpacing.xxs)
     }
 
     // MARK: - Single Permanent Input Row (Normal ↔ Voice)
@@ -239,6 +217,8 @@ public struct ComposerIslandView: View {
         }
     }
 
+    @ScaledMetric(relativeTo: .body) private var inputFontSize: CGFloat = 16
+
     private var normalInputRow: some View {
         @Bindable var chat = store.chat
 
@@ -248,10 +228,10 @@ public struct ComposerIslandView: View {
                 togglePlus()
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 18, weight: .medium))
+                    .font(.system(size: UUSAYSize.icon16, weight: .medium))
                     .foregroundStyle(.primary)
                     .rotationEffect(.degrees(isPlusExpanded ? 45 : 0))
-                    .frame(width: 44, height: 44)
+                    .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -265,29 +245,36 @@ public struct ComposerIslandView: View {
                 axis: .vertical
             )
             .lineLimit(1...6)
-            .font(.system(size: 16 * store.prefs.textScale))
+            .font(.system(size: inputFontSize * store.prefs.textScale))
             .focused($isInputFocused)
             .submitLabel(.return)
-            .padding(.vertical, 10)
-            .frame(minHeight: 44)
+            .padding(.vertical, UUSAYSpacing.sm)
+            .frame(minHeight: UUSAYSize.control)
 
-            if showsExpandedControls {
-                if !chat.isEditing {
-                    permissionChip
-                }
-                if chat.isEditing {
-                    confirmEditOrbButton
-                } else if chat.isStreaming && !canSend {
-                    stopOrbButton
-                } else {
-                    sendOrbButton(enabled: canSend)
-                }
-            } else {
-                micControlButton
+            if showsExpandedControls && !chat.isEditing {
+                permissionChip
+                    .padding(.trailing, UUSAYSpacing.xxs)
             }
+
+            // Voice is never removed by expansion. It yields the trailing slot
+            // only when there is an actual send/stop/confirm action to show.
+            trailingInputControl
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
+        .padding(.horizontal, UUSAYSpacing.xs)
+        .padding(.vertical, UUSAYSpacing.xxs)
+    }
+
+    @ViewBuilder
+    private var trailingInputControl: some View {
+        if store.chat.isEditing {
+            confirmEditOrbButton
+        } else if store.chat.isStreaming && !canSend {
+            stopOrbButton
+        } else if canSend {
+            sendOrbButton(enabled: true)
+        } else {
+            micControlButton
+        }
     }
 
     // MARK: - Permission Chip (single source of truth for autonomy mode)
@@ -312,18 +299,19 @@ public struct ComposerIslandView: View {
                 Label("多代理协作模式", systemImage: "person.2")
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: UUSAYSpacing.xxs) {
                 Image(systemName: store.rootTakeoverActive ? "flame.fill" : store.autonomyMode.symbolName)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: UUSAYSize.icon16, weight: .semibold))
+                    .frame(width: UUSAYSize.icon16, height: UUSAYSize.icon16)
                 Text(store.rootTakeoverActive ? "接管" : store.autonomyMode.shortTitle)
-                    .font(.caption2.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .lineLimit(1)
             }
             .foregroundStyle(permColor)
-            .padding(.horizontal, 8)
-            .frame(height: 30)
-            .background(Capsule().fill(permColor.opacity(0.12)))
-            .frame(height: 44, alignment: .center)
+            .padding(.horizontal, UUSAYSpacing.xs)
+            .frame(height: UUSAYSize.icon32)
+            .background(Capsule().fill(permColor.opacity(0.14)))
+            .frame(height: UUSAYSize.control, alignment: .center)
             .contentShape(Rectangle())
         }
         .accessibilityLabel("切换权限模式")
@@ -332,42 +320,45 @@ public struct ComposerIslandView: View {
     // MARK: - `+` Tray (inside the very same shell, natural height)
 
     private var integratedPlusTray: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: UUSAYSpacing.sm) {
+            HStack(spacing: UUSAYSpacing.xs) {
                 trayTile("照片", symbol: "photo.on.rectangle") {
-                    isInputFocused = false
+                    beginPickerPresentation()
                     showPhotosSheet = true
                 }
-                .matchedTransitionSource(id: "photos-entry", in: mediaNS)
 
                 trayTile("拍照", symbol: "camera") {
-                    isInputFocused = false
+                    beginPickerPresentation()
                     if UIImagePickerController.isSourceTypeAvailable(.camera) {
                         showCamera = true
                     } else {
+                        finishPickerPresentation()
                         store.showToast("当前设备不支持相机", isError: true)
                     }
                 }
                 .matchedTransitionSource(id: "camera-entry", in: mediaNS)
+
                 trayTile("文件", symbol: "paperclip") {
-                    closePlus()
+                    beginPickerPresentation()
                     showFileImporter = true
                 }
             }
 
+            // Fixed 44pt hit row: avoids a flexible-height horizontal ScrollView
+            // changing the shell's measured height during the reveal animation.
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(spacing: UUSAYSpacing.xs) {
                     trayPill("扫描文档", symbol: "doc.viewfinder") {
-                        closePlus()
-                        isInputFocused = false
+                        beginPickerPresentation()
                         if VNDocumentCameraViewController.isSupported {
                             showScanner = true
                         } else {
+                            finishPickerPresentation()
                             store.showToast("当前设备不支持文档扫描", isError: true)
                         }
                     }
                     trayPill("主机文件", symbol: "doc.badge.gearshape") {
-                        closePlus()
+                        beginPickerPresentation()
                         showHostFilePicker = true
                     }
                     trayPill("一键体检", symbol: "waveform.path.ecg") {
@@ -383,45 +374,52 @@ public struct ComposerIslandView: View {
                         HapticsEngine.button(store.prefs, style: .soft)
                         store.prefs.teamCollaborationEnabled.toggle()
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: UUSAYSpacing.xxs) {
                             Image(systemName: store.prefs.teamCollaborationEnabled ? "checkmark.circle.fill" : "person.2")
                                 .font(.system(size: 12, weight: .semibold))
+                                .frame(width: UUSAYSize.icon16, height: UUSAYSize.icon16)
                             Text("协作模式")
                                 .font(.caption.weight(.medium))
                         }
                         .foregroundStyle(store.prefs.teamCollaborationEnabled ? Color.white : Color.primary)
-                        .padding(.horizontal, 11)
-                        .frame(minHeight: 36)
+                        .padding(.horizontal, UUSAYSpacing.sm)
+                        .frame(height: UUSAYSize.icon32)
                         .background(
                             Capsule().fill(store.prefs.teamCollaborationEnabled ? store.prefs.accentTheme.color : UUSAYTheme.subtleFill(scheme))
                         )
-                        .contentShape(Capsule())
+                        .frame(height: UUSAYSize.control)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
+                .padding(.vertical, 0)
             }
+            .scrollIndicators(.hidden)
+            .frame(height: UUSAYSize.control)
 
             Rectangle()
                 .fill(UUSAYTheme.hairline(scheme))
                 .frame(height: 0.6)
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 12)
+        .padding(.horizontal, UUSAYSpacing.sm)
+        .padding(.top, UUSAYSpacing.sm)
+        .padding(.bottom, UUSAYSpacing.xs)
     }
 
     private func trayTile(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 6) {
+            VStack(spacing: UUSAYSpacing.xs) {
                 Image(systemName: symbol)
-                    .font(.system(size: 19, weight: .medium))
+                    .font(.system(size: 20, weight: .medium))
+                    .frame(width: UUSAYSize.icon24, height: UUSAYSize.icon24)
                 Text(title)
                     .font(.caption.weight(.medium))
             }
             .foregroundStyle(.primary)
             .frame(maxWidth: .infinity)
-            .frame(height: 66)
+            .frame(height: UUSAYSize.tile)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: UUSAYRadius.concentric(outer: Self.shellRadius, inset: UUSAYSpacing.sm), style: .continuous)
                     .fill(UUSAYTheme.subtleFill(scheme))
             )
         }
@@ -430,17 +428,19 @@ public struct ComposerIslandView: View {
 
     private func trayPill(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 5) {
+            HStack(spacing: UUSAYSpacing.xxs) {
                 Image(systemName: symbol)
                     .font(.system(size: 12, weight: .medium))
+                    .frame(width: UUSAYSize.icon16, height: UUSAYSize.icon16)
                 Text(title)
                     .font(.caption.weight(.medium))
             }
             .foregroundStyle(.primary)
-            .padding(.horizontal, 11)
-            .frame(minHeight: 36)
+            .padding(.horizontal, UUSAYSpacing.sm)
+            .frame(height: UUSAYSize.icon32)
             .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
-            .contentShape(Capsule())
+            .frame(height: UUSAYSize.control)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -449,9 +449,9 @@ public struct ComposerIslandView: View {
 
     private var micControlButton: some View {
         Image(systemName: "mic")
-            .font(.system(size: 17, weight: .medium))
+            .font(.system(size: UUSAYSize.icon16, weight: .medium))
             .foregroundStyle(.primary)
-            .frame(width: 44, height: 44)
+            .frame(width: UUSAYSize.control, height: UUSAYSize.control)
             .contentShape(Circle())
             .accessibilityAddTraits(.isButton)
             .accessibilityAction {
@@ -523,9 +523,9 @@ public struct ComposerIslandView: View {
             Task { await store.chat.send(store: store) }
         } label: {
             Image(systemName: store.chat.isStreaming ? "arrow.turn.up.right" : "arrow.up")
-                .font(.system(size: 15, weight: .bold))
+                .font(.system(size: UUSAYSize.icon16, weight: .bold))
                 .foregroundStyle(enabled ? Color.white : Color.secondary)
-                .frame(width: 34, height: 34)
+                .frame(width: UUSAYSize.icon32, height: UUSAYSize.icon32)
                 .background(
                     Circle().fill(enabled ? store.prefs.accentTheme.color : UUSAYTheme.subtleFill(scheme))
                 )
@@ -544,9 +544,9 @@ public struct ComposerIslandView: View {
             Task { await store.chat.commitEditAndRegenerate(store: store) }
         } label: {
             Image(systemName: "checkmark")
-                .font(.system(size: 15, weight: .bold))
+                .font(.system(size: UUSAYSize.icon16, weight: .bold))
                 .foregroundStyle(enabled ? Color.white : Color.secondary)
-                .frame(width: 34, height: 34)
+                .frame(width: UUSAYSize.icon32, height: UUSAYSize.icon32)
                 .background(
                     Circle().fill(enabled ? store.prefs.accentTheme.color : UUSAYTheme.subtleFill(scheme))
                 )
@@ -564,10 +564,10 @@ public struct ComposerIslandView: View {
             store.chat.stopStreaming(api: store.api)
             store.showToast("已停止生成")
         } label: {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
+            RoundedRectangle(cornerRadius: UUSAYSpacing.xxs, style: .continuous)
                 .fill(scheme == .dark ? Color.black : Color.white)
-                .frame(width: 11, height: 11)
-                .frame(width: 34, height: 34)
+                .frame(width: UUSAYSpacing.sm, height: UUSAYSpacing.sm)
+                .frame(width: UUSAYSize.icon32, height: UUSAYSize.icon32)
                 .background(Circle().fill(Color.primary))
         }
         .buttonStyle(.plain)
@@ -646,60 +646,155 @@ public struct ComposerIslandView: View {
 
     private var attachmentStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
+            HStack(spacing: UUSAYSpacing.xs) {
                 ForEach(store.chat.attachments) { att in
                     ZStack(alignment: .topTrailing) {
                         Group {
                             if att.isImage {
                                 AttachmentThumbnailView(att: att)
                                     .onTapGesture {
+                                        beginPickerPresentation()
                                         lightbox = LightboxTarget(data: att.data, name: att.filename)
                                     }
                             } else {
-                                VStack(spacing: 4) {
+                                VStack(spacing: UUSAYSpacing.xxs) {
                                     Image(systemName: "doc.text")
-                                        .font(.system(size: 19))
+                                        .font(.system(size: 20))
+                                        .frame(width: UUSAYSize.icon24, height: UUSAYSize.icon24)
                                         .foregroundStyle(.primary)
                                     Text(att.filename)
                                         .font(.caption2)
                                         .lineLimit(2)
                                         .multilineTextAlignment(.center)
                                 }
-                                .padding(6)
-                                .frame(width: 74, height: 62)
+                                .padding(UUSAYSpacing.xs)
+                                .frame(width: UUSAYSize.tile, height: UUSAYSize.tile)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    RoundedRectangle(cornerRadius: UUSAYRadius.md, style: .continuous)
                                         .fill(UUSAYTheme.subtleFill(scheme))
                                 )
                             }
                         }
 
                         Button {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                            withAnimation(UUSAYMotion.quick) {
                                 store.chat.attachments.removeAll { $0.id == att.id }
                             }
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(.white)
-                                .frame(width: 22, height: 22)
-                                .background(Circle().fill(Color.black.opacity(0.75)))
-                                .frame(width: 36, height: 36)
+                                .frame(width: UUSAYSize.icon24, height: UUSAYSize.icon24)
+                                .background(Circle().fill(Color.black.opacity(0.78)))
+                                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .offset(x: 12, y: -12)
                         .accessibilityLabel("移除附件 \(att.filename)")
                     }
-                    .padding(.top, 10)
-                    .padding(.trailing, 6)
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, UUSAYSpacing.sm)
         }
+        .scrollIndicators(.hidden)
+        .padding(.top, UUSAYSpacing.xxs)
+        .padding(.bottom, UUSAYSpacing.xs)
     }
 
     // MARK: - Helpers
+
+    private func beginPickerPresentation() {
+        restoreFocusAfterPicker = isInputFocused
+        keepControlsExpanded = true
+    }
+
+    private func finishPickerPresentation() {
+        keepControlsExpanded = false
+        guard restoreFocusAfterPicker else { return }
+        restoreFocusAfterPicker = false
+        Task { @MainActor in
+            await Task.yield()
+            isInputFocused = true
+        }
+    }
+
+    private func loadSelectedPhotos(_ items: [PhotosPickerItem]) {
+        guard !isLoadingPhotos else { return }
+        isLoadingPhotos = true
+        photoSelection = []
+        Task { @MainActor in
+            var attachments: [PendingAttachment] = []
+            var failed = 0
+            for (index, item) in items.enumerated() {
+                guard let raw = try? await item.loadTransferable(type: Data.self), !raw.isEmpty else {
+                    failed += 1
+                    continue
+                }
+                let data = UIImage(data: raw)?.uusayJPEGData() ?? raw
+                let name = "img_\(Int(Date().timeIntervalSince1970))_\(index)_\(Int.random(in: 100...999)).jpg"
+                attachments.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
+            }
+            isLoadingPhotos = false
+            if !attachments.isEmpty {
+                store.chat.attachments.append(contentsOf: attachments)
+            }
+            if failed > 0 {
+                store.showToast("有 \(failed) 张照片无法读取，已跳过", isError: true)
+            }
+        }
+    }
+
+    private func handleFilePickerResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            if (error as? CancellationError) != nil { return }
+            let ns = error as NSError
+            if ns.domain == NSCocoaErrorDomain && ns.code == NSUserCancelledError { return }
+            store.showToast("无法打开文件：\(error.localizedDescription)", isError: true)
+        case .success(let urls):
+            guard !urls.isEmpty else { return }
+            Task { @MainActor in
+                var attachments: [PendingAttachment] = []
+                var failed = 0
+                for url in urls {
+                    // asCopy: true hands us a private copy inside the app sandbox.
+                    // No security-scoped bookmark or provider permission is needed.
+                    let raw = await Task.detached(priority: .userInitiated) {
+                        try? Data(contentsOf: url, options: .mappedIfSafe)
+                    }.value
+                    guard let raw, !raw.isEmpty else {
+                        failed += 1
+                        continue
+                    }
+                    let ext = url.pathExtension.lowercased()
+                    let contentType = UTType(filenameExtension: ext)
+                    let isImg = contentType?.conforms(to: .image) ?? false
+                    if isImg, let jpeg = UIImage(data: raw)?.uusayJPEGData() {
+                        let base = url.deletingPathExtension().lastPathComponent
+                        attachments.append(PendingAttachment(
+                            filename: "\(base).jpg",
+                            data: jpeg,
+                            isImage: true,
+                            mimeType: "image/jpeg"
+                        ))
+                    } else {
+                        attachments.append(PendingAttachment(
+                            filename: url.lastPathComponent,
+                            data: raw,
+                            isImage: isImg,
+                            mimeType: contentType?.preferredMIMEType ?? "application/octet-stream"
+                        ))
+                    }
+                }
+                if !attachments.isEmpty {
+                    store.chat.attachments.append(contentsOf: attachments)
+                }
+                if failed > 0 || attachments.isEmpty {
+                    store.showToast(failed > 0 ? "有 \(failed) 个文件无法读取，已跳过" : "没有可添加的文件", isError: true)
+                }
+            }
+        }
+    }
 
     private func togglePlus() {
         HapticsEngine.button(store.prefs, style: .light)
@@ -746,7 +841,7 @@ private struct AttachmentThumbnailView: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: UUSAYRadius.md, style: .continuous)
                 .fill(Color(uiColor: .secondarySystemFill))
             if let image {
                 Image(uiImage: image)
@@ -758,8 +853,8 @@ private struct AttachmentThumbnailView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(width: 62, height: 62)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .frame(width: UUSAYSize.tile, height: UUSAYSize.tile)
+        .clipShape(RoundedRectangle(cornerRadius: UUSAYRadius.md, style: .continuous))
         .task(id: att.id) {
             guard att.isImage, image == nil else { return }
             let raw = att.data
@@ -798,7 +893,7 @@ private struct HostFileQuickAttachSheet: View {
                         }
                         .buttonStyle(.plain)
                         if loading || errorMessage != nil || !entries.isEmpty {
-                            UUSAYCardDivider(leadingInset: 54)
+                            UUSAYCardDivider(leadingInset: 52)
                         }
                     }
 
@@ -855,7 +950,7 @@ private struct HostFileQuickAttachSheet: View {
                             }
                             .buttonStyle(.plain)
                             if idx < entries.count - 1 {
-                                UUSAYCardDivider(leadingInset: 54)
+                                UUSAYCardDivider(leadingInset: 52)
                             }
                         }
                     }

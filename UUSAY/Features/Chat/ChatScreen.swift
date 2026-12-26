@@ -7,10 +7,12 @@ public struct ChatScreen: View {
     @FocusState private var isInputFocused: Bool
     @State private var isPlusExpanded = false
     @State private var showScrollOrb = false
-    @State private var isFollowingBottom = true
+    @State private var isAtBottom = true
     @State private var isUserScrolling = false
     @State private var lastScrollDistance: CGFloat = 0
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
+    @State private var bottomPinTask: Task<Void, Never>?
+    @State private var keyboard = KeyboardObserver()
     @State private var showSessionFilesSheet = false
     @State private var showRenameAlert = false
     @State private var renameText = ""
@@ -30,28 +32,32 @@ public struct ChatScreen: View {
             )
             .ignoresSafeArea(edges: .top)
 
-            Group {
-                if chat.messages.isEmpty {
-                    if chat.isLoadingSession {
-                        loadingSessionView
+            // The composer is a normal bottom row instead of a safeAreaBar.
+            // Expanding the tray therefore shortens the message viewport from the
+            // bottom while the input row itself stays anchored above the keyboard.
+            VStack(spacing: 0) {
+                Group {
+                    if chat.messages.isEmpty {
+                        if chat.isLoadingSession {
+                            loadingSessionView
+                        } else {
+                            emptyWelcomeView
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                     } else {
-                        emptyWelcomeView
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        messageScrollView(chat: chat)
                     }
-                } else {
-                    messageScrollView(chat: chat)
                 }
-            }
-            .safeAreaBar(edge: .top) {
-                floatingTopBar
-            }
-            .safeAreaBar(edge: .bottom) {
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
                 bottomChrome
             }
         }
+        .safeAreaBar(edge: .top) {
+            floatingTopBar
+        }
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: chat.sessionId) { _, _ in
-            showScrollOrb = false
             resetScrollForNewConversation()
             if isPlusExpanded {
                 withAnimation(.snappy(duration: 0.26, extraBounce: 0.02)) {
@@ -60,11 +66,7 @@ public struct ChatScreen: View {
             }
         }
         .onChange(of: chat.messages.isEmpty) { _, isEmpty in
-            if isEmpty {
-                showScrollOrb = false
-                isFollowingBottom = true
-                scrollPosition = ScrollPosition(edge: .bottom)
-            }
+            if isEmpty { resetScrollForNewConversation() }
         }
         .sheet(isPresented: $showSessionFilesSheet) {
             NavigationStack {
@@ -83,7 +85,7 @@ public struct ChatScreen: View {
                                 }
                                 .buttonStyle(.plain)
                                 if idx < store.chat.sessionFiles.count - 1 {
-                                    UUSAYCardDivider(leadingInset: 54)
+                                    UUSAYCardDivider(leadingInset: 52)
                                 }
                             }
                         }
@@ -123,11 +125,18 @@ public struct ChatScreen: View {
         }
     }
 
-    // MARK: - Message Scroll (non-lazy exact height + edge ScrollPosition)
+    // MARK: - Message Scroll (exact-height stack + deterministic bottom pin)
+
+    private func normalizedBottomDistance(_ geo: ScrollGeometry) -> CGFloat {
+        let visibleHeight = max(1, geo.containerSize.height - geo.contentInsets.top - geo.contentInsets.bottom)
+        let maxOffset = max(0, geo.contentSize.height - visibleHeight)
+        let currentOffset = geo.contentOffset.y - (-geo.contentInsets.top)
+        return max(0, maxOffset - currentOffset)
+    }
 
     private func messageScrollView(chat: ChatViewModel) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: UUSAYSpacing.lg) {
                 ForEach(chat.messages) { msg in
                     MessageRowView(
                         message: msg,
@@ -162,14 +171,19 @@ public struct ChatScreen: View {
                         }
                     )
                 }
-                Color.clear.frame(height: 1)
+                Color.clear
+                    .frame(height: 1)
+                    .id("chat-bottom-anchor")
             }
             .padding(.horizontal, UUSAYTheme.screenSideMargin)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
+            .padding(.top, UUSAYSpacing.sm)
+            .padding(.bottom, UUSAYSpacing.xs)
         }
         .defaultScrollAnchor(.bottom)
         .scrollPosition($scrollPosition)
+        // The message viewport owns the only vertical indicator in this stack.
+        // Hiding it also prevents a stale indicator snapshot surviving session swaps.
+        .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.soft, for: .all)
         .onScrollPhaseChange { _, newPhase in
@@ -178,63 +192,105 @@ public struct ChatScreen: View {
                 isUserScrolling = true
             case .idle:
                 isUserScrolling = false
-                if !isFollowingBottom, lastScrollDistance <= 28, !store.chat.messages.isEmpty {
-                    followBottom(animated: false)
+                guard !chat.messages.isEmpty else { return }
+                if lastScrollDistance <= 32 {
+                    isAtBottom = true
+                    if showScrollOrb {
+                        withAnimation(UUSAYMotion.quick) { showScrollOrb = false }
+                    }
+                    if scrollPosition.edge != .bottom { pinToBottom(animated: false) }
+                } else {
+                    isAtBottom = false
+                    if !showScrollOrb {
+                        withAnimation(UUSAYMotion.quick) { showScrollOrb = true }
+                    }
                 }
             default:
                 break
             }
         }
         .onScrollGeometryChange(for: CGFloat.self) { geo in
-            let visibleBottom = geo.contentOffset.y + geo.containerSize.height - geo.contentInsets.bottom
-            return max(0, geo.contentSize.height - visibleBottom)
+            normalizedBottomDistance(geo)
         } action: { _, distance in
             lastScrollDistance = distance
-            guard isUserScrolling, !store.chat.messages.isEmpty else { return }
+            // Only an actual finger scroll may pull the viewport away from the tail.
+            // Programmatic growth (streaming text, tool rows, keyboard changes) must
+            // never flip the state and strand new content below the fold.
+            guard isUserScrolling, !chat.messages.isEmpty else { return }
             if distance <= 28 {
-                showScrollOrb = false
-                if !isFollowingBottom {
-                    followBottom(animated: false)
+                isAtBottom = true
+                if showScrollOrb {
+                    withAnimation(UUSAYMotion.quick) { showScrollOrb = false }
                 }
             } else if distance > 56 {
-                if isFollowingBottom { isFollowingBottom = false }
+                isAtBottom = false
                 if !showScrollOrb {
-                    withAnimation(.snappy(duration: 0.2)) { showScrollOrb = true }
+                    withAnimation(UUSAYMotion.quick) { showScrollOrb = true }
                 }
             }
         }
         .onChange(of: chat.messages.count) { oldCount, newCount in
             if newCount > oldCount {
-                // A new turn (user + assistant placeholder) was appended: always follow it.
+                // User turn, assistant placeholder, or a freshly loaded session.
                 followBottom(animated: false)
             } else if newCount == 0 {
-                showScrollOrb = false
-                isFollowingBottom = true
+                resetScrollForNewConversation()
             }
+        }
+        .onChange(of: chat.messages.last) { _, _ in
+            // Streaming text, work-step updates and elapsed markers all change the
+            // last row's height. Re-pin after each update instead of trusting the
+            // scroll edge to infer growth from measurements.
+            if isAtBottom && !isUserScrolling { pinToBottom(animated: false) }
+        }
+        .onChange(of: keyboard.height) { _, _ in
+            if isAtBottom && !isUserScrolling { pinToBottom(animated: false) }
         }
     }
 
-    private func followBottom(animated: Bool) {
-        isFollowingBottom = true
-        showScrollOrb = false
-        lastScrollDistance = 0
+    private func pinToBottom(animated: Bool) {
+        bottomPinTask?.cancel()
+        isAtBottom = true
         if animated {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
                 scrollPosition.scrollTo(edge: .bottom)
             }
         } else {
             scrollPosition.scrollTo(edge: .bottom)
         }
+        // Run one more pin after the layout pass in which a growing row received
+        // its new height. This is what makes token streaming stick to the tail.
+        bottomPinTask = Task { @MainActor in
+            if animated {
+                try? await Task.sleep(for: .milliseconds(380))
+            } else {
+                await Task.yield()
+            }
+            guard !Task.isCancelled, isAtBottom, !isUserScrolling else { return }
+            scrollPosition.scrollTo(edge: .bottom)
+        }
+    }
+
+    private func followBottom(animated: Bool) {
+        isAtBottom = true
+        isUserScrolling = false
+        lastScrollDistance = 0
+        if showScrollOrb {
+            withAnimation(UUSAYMotion.quick) { showScrollOrb = false }
+        }
+        pinToBottom(animated: animated)
     }
 
     private func resetScrollForNewConversation() {
-        isFollowingBottom = true
+        bottomPinTask?.cancel()
+        isAtBottom = true
         isUserScrolling = false
         showScrollOrb = false
         lastScrollDistance = 0
         scrollPosition = ScrollPosition(edge: .bottom)
         Task { @MainActor in
             await Task.yield()
+            guard isAtBottom, !isUserScrolling else { return }
             scrollPosition = ScrollPosition(edge: .bottom)
         }
     }
@@ -254,22 +310,22 @@ public struct ChatScreen: View {
 
     private var bottomChrome: some View {
         ComposerIslandView(isInputFocused: $isInputFocused, isPlusExpanded: $isPlusExpanded)
+            .padding(.top, UUSAYSpacing.xs)
             .overlay(alignment: .top) {
                 if showScrollOrb && !store.chat.messages.isEmpty {
                     Button {
                         followBottom(animated: true)
                     } label: {
                         Image(systemName: "arrow.down")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: UUSAYSize.icon16, weight: .semibold))
                             .foregroundStyle(.primary)
-                            .frame(width: 38, height: 38)
+                            .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .frame(minWidth: 44, minHeight: 44)
                     .uusayGlassCircle(interactive: true)
-                    .offset(y: -54)
-                    .transition(.scale(scale: 0.82).combined(with: .opacity))
+                    .offset(y: -UUSAYSize.control)
+                    .transition(.scale(scale: 0.86).combined(with: .opacity))
                     .accessibilityLabel("回到底部")
                 }
             }
@@ -280,8 +336,7 @@ public struct ChatScreen: View {
     private var floatingTopBar: some View {
         @Bindable var chat = store.chat
 
-        return GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
+        return HStack(spacing: UUSAYSpacing.xs) {
                 // Left: Sidebar Orb (=) with subtle status dot
                 Button {
                     if isPlusExpanded {
@@ -297,7 +352,7 @@ public struct ChatScreen: View {
                 } label: {
                     ZStack(alignment: .topTrailing) {
                         SidebarLinesIcon()
-                            .frame(width: 44, height: 44)
+                            .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                             .contentShape(Circle())
                         if store.hasSidebarDot {
                             Circle()
@@ -309,7 +364,7 @@ public struct ChatScreen: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .frame(minWidth: 44, minHeight: 44)
+                .frame(minWidth: UUSAYSize.control, minHeight: UUSAYSize.control)
                 .uusayGlassCircle(interactive: true)
                 .accessibilityLabel("打开侧边栏")
 
@@ -374,28 +429,29 @@ public struct ChatScreen: View {
                         Label("模型与接口管理", systemImage: "slider.horizontal.3")
                     }
                 } label: {
-                    HStack(spacing: 8) {
-                        UUSAYPrismMark(size: 24, accent: store.prefs.accentTheme.color)
+                    HStack(spacing: UUSAYSpacing.xs) {
+                        UUSAYPrismMark(size: UUSAYSize.avatar24, accent: store.prefs.accentTheme.color)
                         Text(store.activeModelDisplayName)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
                             .font(.caption2.weight(.bold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(UUSAYTheme.secondaryText(scheme))
+                            .frame(width: UUSAYSize.icon16, height: UUSAYSize.icon16)
                     }
-                    .padding(.vertical, 6)
-                    .padding(.trailing, 8)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                    .padding(.horizontal, UUSAYSpacing.sm)
+                    .frame(minHeight: UUSAYSize.control)
+                    .contentShape(Capsule())
                 }
                 .tint(.primary)
+                .uusayGlassCapsule(interactive: true)
                 .accessibilityLabel("切换模型与本对话设置")
 
-                Spacer(minLength: 4)
+                Spacer(minLength: UUSAYSpacing.xxs)
 
                 // Top-right grouped Liquid Glass capsule: [ New Chat | More Menu ]
-                HStack(spacing: 2) {
+                HStack(spacing: 0) {
                     Button {
                         isInputFocused = false
                         if isPlusExpanded {
@@ -408,7 +464,7 @@ public struct ChatScreen: View {
                         Image(systemName: "square.and.pencil")
                             .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(.primary)
-                            .frame(width: 44, height: 44)
+                            .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -457,27 +513,26 @@ public struct ChatScreen: View {
                         Image(systemName: "ellipsis")
                             .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(.primary)
-                            .frame(width: 44, height: 44)
+                            .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("更多操作")
                 }
                 .tint(.primary)
-                .padding(.horizontal, 3)
+                .padding(.horizontal, UUSAYSpacing.xxs)
                 .uusayGlassCapsule(interactive: true)
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
-        }
+            .padding(.horizontal, UUSAYSpacing.md)
+            .padding(.top, UUSAYSpacing.xs)
+            .padding(.bottom, UUSAYSpacing.xs)
     }
 
     // MARK: - Calm Empty Draft State
 
     private var emptyWelcomeView: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: UUSAYSpacing.lg) {
             Spacer()
-            UUSAYPrismMark(size: 56, accent: store.prefs.accentTheme.color)
+            UUSAYPrismMark(size: UUSAYSize.tile, accent: store.prefs.accentTheme.color)
             Text("今天想做点什么？")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.primary)

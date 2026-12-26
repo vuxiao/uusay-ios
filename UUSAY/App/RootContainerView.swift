@@ -222,9 +222,11 @@ public struct RootContainerView: View {
         }
         .sheet(isPresented: $appStore.showSettingsSheet) {
             SettingsView()
+                .presentationBackground(UUSAYTheme.surfaceBackground(scheme))
         }
         .sheet(isPresented: $appStore.showConnectSheet) {
             ConnectServerView()
+                .presentationBackground(UUSAYTheme.surfaceBackground(scheme))
         }
         .task {
             if store.isConnected {

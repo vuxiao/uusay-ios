@@ -2,14 +2,22 @@ import SwiftUI
 
 public struct SettingsView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
     @State private var showDisconnectConfirm = false
 
     public init() {}
 
     public var body: some View {
-        NavigationStack {
-            UUSAYUnifiedPage(title: "设置", leadingMode: .close) {
+        // Own the surface for the whole navigation stack and the sheet itself.
+        // Without this, the default sheet/navigation background flashes system
+        // gray during push/pop before the white content re-appears.
+        ZStack {
+            UUSAYTheme.surfaceBackground(scheme)
+                .ignoresSafeArea()
+
+            NavigationStack {
+                UUSAYUnifiedPage(title: "设置", leadingMode: .close) {
                 // Node & Connection Identity Card (unified monochrome card language — zero clashing navy banner!)
                 UUSAYCardGroup("主机与节点") {
                     NavigationLink(value: AppDestination.agentProfile) {
@@ -37,7 +45,7 @@ public struct SettingsView: View {
 
                     if store.nodes.count > 1 {
                         ForEach(store.nodes.filter { $0.id != store.activeNode?.id }) { node in
-                            UUSAYCardDivider(leadingInset: 70)
+                            UUSAYCardDivider(leadingInset: 68)
                             Button {
                                 dismiss()
                                 Task { await store.switchNode(node) }
@@ -48,7 +56,7 @@ public struct SettingsView: View {
                         }
                     }
 
-                    UUSAYCardDivider(leadingInset: 54)
+                    UUSAYCardDivider(leadingInset: 52)
                     Button {
                         store.showConnectSheet = true
                     } label: {
@@ -66,7 +74,7 @@ public struct SettingsView: View {
                     }
                     .buttonStyle(.plain)
 
-                    UUSAYCardDivider(leadingInset: 54)
+                    UUSAYCardDivider(leadingInset: 52)
 
                     NavigationLink {
                         ChatBehaviorSettingsView()
@@ -75,7 +83,7 @@ public struct SettingsView: View {
                     }
                     .buttonStyle(.plain)
 
-                    UUSAYCardDivider(leadingInset: 54)
+                    UUSAYCardDivider(leadingInset: 52)
 
                     NavigationLink {
                         HapticsSettingsView()
@@ -84,7 +92,7 @@ public struct SettingsView: View {
                     }
                     .buttonStyle(.plain)
 
-                    UUSAYCardDivider(leadingInset: 54)
+                    UUSAYCardDivider(leadingInset: 52)
 
                     NavigationLink {
                         VoiceSettingsView()
@@ -101,7 +109,7 @@ public struct SettingsView: View {
                     }
                     .buttonStyle(.plain)
 
-                    UUSAYCardDivider(leadingInset: 54)
+                    UUSAYCardDivider(leadingInset: 52)
 
                     NavigationLink(value: AppDestination.agentProfile) {
                         UUSAYRowContent(icon: "slider.horizontal.3", title: "助手档案与权限", showsChevron: true)
@@ -118,7 +126,7 @@ public struct SettingsView: View {
                     }
                     .buttonStyle(.plain)
 
-                    UUSAYCardDivider(leadingInset: 54)
+                    UUSAYCardDivider(leadingInset: 52)
 
                     NavigationLink {
                         StorageSettingsView()
@@ -127,7 +135,7 @@ public struct SettingsView: View {
                     }
                     .buttonStyle(.plain)
 
-                    UUSAYCardDivider(leadingInset: 54)
+                    UUSAYCardDivider(leadingInset: 52)
 
                     Button {
                         showDisconnectConfirm = true
@@ -137,8 +145,11 @@ public struct SettingsView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .uusayNavigationDestinations()
+                .uusayNavigationDestinations()
+            }
+            .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
         }
+        .presentationBackground(UUSAYTheme.surfaceBackground(scheme))
         .confirmationDialog("断开当前主机？", isPresented: $showDisconnectConfirm, titleVisibility: .visible) {
             Button("断开连接", role: .destructive) {
                 dismiss()

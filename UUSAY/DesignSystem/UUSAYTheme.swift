@@ -1,17 +1,64 @@
 import SwiftUI
 
+
+// MARK: - Design Variables (4/8 grid, 16/24/32/40 size ladder, concentric radii)
+// Every spacing value is a multiple of 4; layout groups use the 8pt rhythm.
+// Icon and avatar containers use one of 16 / 24 / 32 / 40 so equal-level
+// surfaces never drift into ad-hoc numbers such as 17, 28 or 34.
+public enum UUSAYSpacing {
+    public static let xxs: CGFloat = 4
+    public static let xs: CGFloat = 8
+    public static let sm: CGFloat = 12
+    public static let md: CGFloat = 16
+    public static let lg: CGFloat = 24
+    public static let xl: CGFloat = 32
+    public static let xxl: CGFloat = 40
+    public static let hud: CGFloat = 48
+}
+
+public enum UUSAYSize {
+    public static let icon16: CGFloat = 16
+    public static let icon24: CGFloat = 24
+    public static let icon32: CGFloat = 32
+    public static let icon40: CGFloat = 40
+    public static let avatar24: CGFloat = 24
+    public static let avatar32: CGFloat = 32
+    public static let avatar40: CGFloat = 40
+    public static let control: CGFloat = 44
+    public static let tile: CGFloat = 64
+}
+
+public enum UUSAYRadius {
+    public static let sm: CGFloat = 12
+    public static let md: CGFloat = 16
+    public static let lg: CGFloat = 24
+    public static let xl: CGFloat = 28
+    public static let xxl: CGFloat = 32
+
+    /// Inner radius that shares the same curve centre as the outer surface.
+    public static func concentric(outer: CGFloat, inset: CGFloat) -> CGFloat {
+        max(0, outer - inset)
+    }
+}
+
+public enum UUSAYMotion {
+    public static let quick: Animation = .snappy(duration: 0.22, extraBounce: 0.0)
+    public static let standard: Animation = .snappy(duration: 0.28, extraBounce: 0.02)
+    public static let reveal: Animation = .spring(response: 0.36, dampingFraction: 0.88)
+}
+
 public enum UUSAYTheme {
     // Concentric Geometry Tokens: inner = outer - padding
-    public static let islandOuterRadius: CGFloat = 28
-    public static let islandPadding: CGFloat = 8
-    public static let islandInnerRadius: CGFloat = 20 // 28 - 8
+    public static let islandOuterRadius: CGFloat = UUSAYRadius.xl
+    public static let islandPadding: CGFloat = UUSAYSpacing.xs
+    public static let islandInnerRadius: CGFloat = UUSAYRadius.concentric(outer: UUSAYRadius.xl, inset: UUSAYSpacing.xs) // 20 = 28 - 8
 
-    public static let cardCornerRadius: CGFloat = 24
-    public static let popoverCornerRadius: CGFloat = 24
-    public static let sheetCornerRadius: CGFloat = 32
+    public static let cardCornerRadius: CGFloat = UUSAYRadius.lg
+    public static let popoverCornerRadius: CGFloat = UUSAYRadius.lg
+    public static let sheetCornerRadius: CGFloat = UUSAYRadius.xxl
     public static let drawerCardRadius: CGFloat = 42
-    public static let screenSideMargin: CGFloat = 16
-    public static let minTouchTarget: CGFloat = 44
+    public static let screenSideMargin: CGFloat = UUSAYSpacing.md
+    public static let minTouchTarget: CGFloat = UUSAYSize.control
 
     // Pure Unified Canvas (identical across Chat, Sidebar, Settings, Workspaces)
     public static func surfaceBackground(_ scheme: ColorScheme) -> Color {
@@ -37,6 +84,15 @@ public enum UUSAYTheme {
 
     public static func hairline(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08)
+    }
+
+    /// WCAG AA (>= 4.5:1 on both pure surfaces) secondary text.
+    public static func secondaryText(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(white: 0.74) : Color(white: 0.36)
+    }
+
+    public static func tertiaryText(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(white: 0.60) : Color(white: 0.48)
     }
 
     public static func permissionColor(_ mode: AutonomyMode, rootTakeover: Bool) -> Color {
