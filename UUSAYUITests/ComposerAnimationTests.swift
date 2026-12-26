@@ -28,7 +28,11 @@ final class ComposerAnimationTests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: "composer.input").firstMatch
     }
 
-    func testPlusExpandWithKeyboardVisible() throws {
+    private func element(_ id: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    func testPlusMenuWithKeyboardVisible() throws {
         let app = launchApp()
         let input = inputField(in: app)
         XCTAssertTrue(input.waitForExistence(timeout: 15), "composer input should exist")
@@ -43,37 +47,91 @@ final class ComposerAnimationTests: XCTestCase {
         let keyboardTopY = topButton.frame.midY
         XCTAssertGreaterThan(keyboardTopY, 75, "top bar must stay below the status bar with keyboard visible")
 
+        XCTAssertTrue(element("composer.workMode", in: app).waitForExistence(timeout: 3), "work mode menu should sit above the island while focused")
+        XCTAssertTrue(element("composer.permission", in: app).waitForExistence(timeout: 3), "autonomy chip should sit above the island while focused")
+
         let plus = plusButton(in: app)
         XCTAssertTrue(plus.waitForExistence(timeout: 5), "plus button should exist")
         plus.tap()
-        usleep(300_000)
-        attachScreenshot("keyboard-plus-expanded")
-        sleep(1)
-        XCTAssertEqual(plus.label, "收起功能面板")
-        let expandedTopY = topButton.frame.midY
+        XCTAssertTrue(app.buttons["照片"].waitForExistence(timeout: 4), "native attachment menu should show Photos")
+        attachScreenshot("keyboard-plus-menu")
+        XCTAssertTrue(app.buttons["拍照"].exists, "native attachment menu should show Camera")
+        XCTAssertTrue(app.buttons["文件"].exists, "native attachment menu should show Files")
+        XCTAssertFalse(app.buttons["一键体检"].exists, "agent actions must not live in the attachment menu")
+        XCTAssertFalse(app.buttons["协作模式"].exists, "collaboration must not live in the attachment menu")
+        XCTAssertFalse(app.buttons["主机文件"].exists, "host file prompt must not live in the attachment menu")
+        XCTAssertFalse(app.buttons["扫描文档"].exists, "extra tray entries must not stack in the attachment menu")
+
+        let menuTopY = topButton.frame.midY
         XCTAssertLessThanOrEqual(
-            abs(expandedTopY - keyboardTopY),
+            abs(menuTopY - keyboardTopY),
             1.5,
-            "top bar must stay fixed when the + tray expands (before=\(keyboardTopY), after=\(expandedTopY))"
+            "top bar must stay fixed while the native attachment menu is open (before=\(keyboardTopY), after=\(menuTopY))"
         )
 
-        plus.tap()
-        usleep(300_000)
-        attachScreenshot("keyboard-plus-collapsed")
+        // Dismiss the menu by tapping an empty area of the chat canvas.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
         sleep(1)
-        XCTAssertEqual(plus.label, "展开附件与快捷功能")
+        XCTAssertFalse(app.buttons["照片"].exists, "native attachment menu should dismiss")
     }
 
-    func testPlusExpandWithoutKeyboard() throws {
+    func testPlusMenuWithoutKeyboard() throws {
         let app = launchApp()
         let plus = plusButton(in: app)
         XCTAssertTrue(plus.waitForExistence(timeout: 15), "plus button should exist")
-        plus.tap()
-        usleep(300_000)
-        attachScreenshot("idle-plus-expanded")
         sleep(1)
-        XCTAssertEqual(plus.label, "收起功能面板")
+        XCTAssertFalse(element("composer.permission", in: app).exists, "toolbar should stay hidden in the idle single-line state")
+        plus.tap()
+        XCTAssertTrue(app.buttons["照片"].waitForExistence(timeout: 4), "native attachment menu should show Photos")
+        attachScreenshot("idle-plus-menu")
+        XCTAssertTrue(app.buttons["拍照"].exists)
+        XCTAssertTrue(app.buttons["文件"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
+        sleep(1)
+        XCTAssertFalse(app.buttons["照片"].exists)
     }
+
+    func testComposerMultilineGrowsAndShowsSend() throws {
+        let app = launchApp()
+        let input = inputField(in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 15), "composer input should exist")
+        let plus = plusButton(in: app)
+        let mic = element("composer.mic", in: app)
+        XCTAssertTrue(plus.exists && mic.exists, "idle composer should expose only + and mic")
+        XCTAssertFalse(element("composer.send", in: app).exists, "send button must stay hidden while empty")
+
+        let idleMicY = mic.frame.midY
+        XCTAssertLessThanOrEqual(abs(plus.frame.midY - idleMicY), 4, "+ and mic should share the single-line baseline")
+
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), "software keyboard should be visible")
+        sleep(1)
+        let focusedPlusY = plus.frame.midY
+        let focusedMicY = mic.frame.midY
+
+        input.typeText("Hello")
+        sleep(1)
+        let send = element("composer.send", in: app)
+        XCTAssertTrue(send.waitForExistence(timeout: 3), "send button should appear once there is text")
+        XCTAssertTrue(mic.exists, "mic must remain beside send")
+        let singlePlusY = plus.frame.midY
+        let singleMicY = mic.frame.midY
+        XCTAssertLessThanOrEqual(abs(singleMicY - focusedMicY), 3, "action buttons should stay docked at the bottom")
+        XCTAssertLessThanOrEqual(abs(singlePlusY - focusedPlusY), 3, "single line with text should keep the island height")
+
+        input.typeText("\nline two\nline three\nline four\nline five\nline six")
+        sleep(1)
+        attachScreenshot("composer-multiline")
+        let multilinePlusY = plus.frame.midY
+        let multilineMicY = mic.frame.midY
+        XCTAssertLessThan(multilinePlusY, singlePlusY - 20, "island should grow upward with multiline text")
+        XCTAssertLessThanOrEqual(abs(multilineMicY - singleMicY), 4, "action buttons must stay fixed at the island bottom")
+
+        let maxRowHeight: CGFloat = 112
+        let grownHeight = multilineMicY - multilinePlusY + 44
+        XCTAssertLessThanOrEqual(grownHeight, maxRowHeight, "input should cap at four visible lines and scroll internally")
+    }
+
     func testTopBarStaysFixedWhenKeyboardOpens() throws {
         let app = launchApp()
         let topButton = app.buttons["打开侧边栏"]

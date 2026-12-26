@@ -1,7 +1,7 @@
 import PhotosUI
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
-import VisionKit
 
 private struct LightboxTarget: Identifiable {
     let id = UUID()
@@ -9,178 +9,106 @@ private struct LightboxTarget: Identifiable {
     let name: String
 }
 
-/// 单壳输入岛：
-/// - 全状态只有一个 Liquid Glass 外壳（圆角 28、水平边距 12、输入行 48pt 固定高），
-///   不再随聚焦/展开/语音切换几何，消除“从底部扯上来”的重排感；
-/// - `+` 附件面板常驻在壳内，用高度 0 ↔ 实测自然高度 + 底部对齐裁切，从输入行上沿向上揭开；
-/// - 拍照/照片录音走同一行内容替换，外壳与胶囊一字不动，语音不再是另一套胶囊；
-/// - 全部动画只由 `withAnimation` 驱动（再无 `.animation(value:)` 叠加）。
+/// 单壳输入岛（最终定稿）：
+/// - 只有一个输入岛动态承载单行 / 最多 4 行 / 附件预览 / 语音聆听四种状态；
+/// - `+` 直接唤出系统原生液态玻璃菜单（照片 / 拍照 / 文件），不再向上展开托盘；
+/// - 权限「自主⌄」与「工作模式」位于输入岛上方的工具栏，不占用输入行；
+/// - 输入超过 4 行后内部滚动，按钮固定在输入岛底部，整体始终贴底向上生长。
 public struct ComposerIslandView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
     @FocusState.Binding var isInputFocused: Bool
-    @Binding var isPlusExpanded: Bool
 
-    @Namespace private var mediaNS
     @State private var showCamera = false
     @State private var showPhotosSheet = false
-    @State private var showScanner = false
-    @State private var showHostFilePicker = false
     @State private var documentPresenter = DocumentPickerPresenter()
     @State private var lightbox: LightboxTarget?
     @State private var cameraDetent: PresentationDetent = .fraction(0.62)
     @State private var photoSelection: [PhotosPickerItem] = []
-    @State private var keepControlsExpanded = false
     @State private var restoreFocusAfterPicker = false
     @State private var isLoadingPhotos = false
 
-    @ScaledMetric(relativeTo: .caption) private var permissionChipWidth: CGFloat = 64
-
-    // Permission popover keeps the composer engaged while the system menu opens.
     @State private var permissionPickerPresented = false
     @State private var restoreFocusAfterPermission = false
 
-    // Press-and-hold voice gesture state (UIKit long-press recognizer survives row swaps).
-    @State private var holdStartedTask: Task<Void, Never>?
-    @State private var holdStartInFlight = false
-    @State private var pendingHoldRelease = false
-    @State private var isMicTouchDown = false
-    @State private var holdTriggered = false
     @State private var voiceFlowActive = false
     @State private var isFinalizingVoice = false
+    @State private var restoreFocusAfterVoice = false
 
-    public init(isInputFocused: FocusState<Bool>.Binding, isPlusExpanded: Binding<Bool>) {
+    @State private var textViewHeight: CGFloat = 20
+    @State private var textProxy = ComposerTextProxy()
+
+    @ScaledMetric(relativeTo: .body) private var inputFontSize: CGFloat = 16
+
+    public init(isInputFocused: FocusState<Bool>.Binding) {
         self._isInputFocused = isInputFocused
-        self._isPlusExpanded = isPlusExpanded
     }
 
-    // One shared curve for width/tray/voice transitions: mixing two springs caused
-    // the island to wobble when the keyboard was already up.
-    private static var contentSpring: Animation { .snappy(duration: 0.26, extraBounce: 0) }
+    private static var contentSpring: Animation { .snappy(duration: 0.24, extraBounce: 0) }
+    private static var heightSpring: Animation { .snappy(duration: 0.20, extraBounce: 0) }
     private static let shellRadius: CGFloat = UUSAYRadius.xl
-    // Exact natural height of the tray: 64 tile + 12 + 44 chip row + 12 + 0.6
-    // divider + 12 spacing + 12 top + 8 bottom.
-    private static let trayHeight: CGFloat = UUSAYSize.tile + UUSAYSpacing.sm + UUSAYSize.control + UUSAYSpacing.sm + 0.6 + UUSAYSpacing.sm + UUSAYSpacing.xs
-    private static let voiceStatusHeight: CGFloat = 24
+    private static let singleLineHeight: CGFloat = 52
+    private static let textVerticalPadding: CGFloat = 16
+    private static let maxInputLines: Int = 4
 
-    private var shellShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: Self.shellRadius, style: .continuous)
+    private var effectiveFontSize: CGFloat {
+        inputFontSize * store.prefs.textScale
     }
 
     private var permColor: Color {
-        UUSAYTheme.permissionColor(store.autonomyMode, rootTakeover: store.rootTakeoverActive)
+        UUSAYTheme.permissionColor(store.autonomyMode, rootTakeoverActive: store.rootTakeoverActive)
     }
 
     private var canSend: Bool {
         !store.chat.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.chat.attachments.isEmpty
     }
 
-    /// Idle = short capsule (+ / text / mic). Focus, draft text, attachments,
-    /// editing, streaming or the + tray reveal the wider permission/send controls.
-    /// Voice mode deliberately does NOT change the horizontal shell width, so
-    /// pressing the mic never shifts the control out from under the finger.
-    private var showsExpandedControls: Bool {
-        isInputFocused || store.chat.isEditing || canSend || isPlusExpanded || store.chat.isStreaming || keepControlsExpanded || permissionPickerPresented
-    }
-
-    /// Visible voice surface includes the preparation window (touch-down, touch
-    /// timer, permission/startup). It appears immediately on press instead of
-    /// waiting for `isRecording`, so the gesture never feels dead.
     private var isVoiceSessionActive: Bool {
         voiceFlowActive || isFinalizingVoice || store.voice.isRecording
     }
 
-    private static func clamp(_ value: CGFloat) -> CGFloat {
-        max(0, min(1, value))
+    private var showsToolbar: Bool {
+        guard !isVoiceSessionActive else { return false }
+        return isInputFocused || canSend || store.chat.isEditing || store.chat.isStreaming || permissionPickerPresented
     }
 
-    @ViewBuilder
-    private func islandBody(expanded: CGFloat, tray: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Integrated Doubao-style Edit Banner
-            if store.chat.isEditing {
-                editBanner
-            }
+    private var trailingReserve: CGFloat {
+        if store.chat.isEditing { return UUSAYSize.control }
+        if store.chat.isStreaming && !canSend { return UUSAYSize.control }
+        return UUSAYSize.control + (canSend ? UUSAYSize.control : 0)
+    }
 
-            // The `+` tray lives INSIDE the same glass shell and is revealed by
-            // moving only the shell's TOP edge upward. Keep the tray at its natural
-            // height and clip it inside a window whose height is the interpolated
-            // tray progress. Its tiles/chips are therefore laid out at full size
-            // every frame and simply uncovered from the bottom of the shell.
-            integratedPlusTray
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(height: Self.trayHeight * tray, alignment: .bottom)
-                .clipped()
-                .opacity(tray)
-                .allowsHitTesting(isPlusExpanded)
-                .accessibilityHidden(!isPlusExpanded)
-
-            // Voice mode extends the same island upward with a slim status strip.
-            voiceStatusStrip
-                .frame(height: isVoiceSessionActive ? Self.voiceStatusHeight : 0, alignment: .bottom)
-                .clipped()
-                .opacity(isVoiceSessionActive ? 1 : 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(!isVoiceSessionActive)
-
-            // Attachment Thumbnail Preview Strip
-            if !store.chat.attachments.isEmpty {
-                attachmentStrip
-            }
-
-            // The normal row remains mounted and interactive underneath while
-            // recording, so the UIKit long-press recognizer on the mic keeps
-            // receiving move/end events even after the voice row appears on top.
-            // This is what makes release-to-send and slide-up cancel reliable.
-            inputRow(expanded: expanded, tray: tray)
-        }
-        .uusayGlassRect(cornerRadius: Self.shellRadius, interactive: false)
-        .padding(
-            .horizontal,
-            UUSAYSpacing.xxl + (UUSAYSpacing.sm - UUSAYSpacing.xxl) * expanded
-        )
-        .padding(.top, UUSAYSpacing.xxs)
-        .padding(.bottom, UUSAYSpacing.xs)
+    private var inputPlaceholder: String {
+        if store.chat.isEditing { return "修改你的消息…" }
+        if store.chat.isStreaming { return "补充指令…" }
+        return "输入任务或问题……"
     }
 
     public var body: some View {
-        // Animate one explicit pair of progress values instead of letting the
-        // layout system discover a dozen independent frame changes inside the
-        // island. SwiftUI interpolates these two numbers every display frame and
-        // calls `islandBody` with the intermediate values, so the shell height,
-        // tray window, input row, chip slot and + rotation are all driven by the
-        // exact same clock — no leaf view can drift, compress or escape the shell.
-        ComposerShell(
-            expandedProgress: showsExpandedControls ? 1 : 0,
-            trayProgress: isPlusExpanded ? 1 : 0
-        ) { expanded, tray in
-            islandBody(expanded: Self.clamp(expanded), tray: Self.clamp(tray))
+        VStack(spacing: 0) {
+            if showsToolbar {
+                toolbarRow
+                    .padding(.horizontal, UUSAYSpacing.sm)
+                    .padding(.bottom, 6)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            islandBody
+                .padding(.horizontal, UUSAYSpacing.sm)
         }
-        .animation(Self.contentSpring, value: showsExpandedControls)
-        .animation(Self.contentSpring, value: isPlusExpanded)
+        .animation(Self.contentSpring, value: showsToolbar)
         .animation(Self.contentSpring, value: store.chat.attachments.count)
         .animation(Self.contentSpring, value: isVoiceSessionActive)
-        .onChange(of: isInputFocused) { _, focused in
-            // Focusing the field folds the attachment tray away; the tray and
-            // permission chip animate through the same layout transaction as
-            // every other expanded-controls change.
-            if focused, isPlusExpanded {
-                isPlusExpanded = false
-            }
-        }
+        .animation(Self.heightSpring, value: textViewHeight)
+        .animation(Self.contentSpring, value: canSend)
         .onChange(of: store.voice.isRecording) { _, recording in
-            if !recording, !holdStartInFlight, !isMicTouchDown, !isFinalizingVoice {
+            if !recording, !isFinalizingVoice {
                 voiceFlowActive = false
             }
         }
         .onChange(of: store.voice.errorMessage) { _, message in
-            guard let message, !message.isEmpty, !holdStartInFlight else { return }
+            guard let message, !message.isEmpty else { return }
             store.voice.errorMessage = nil
-            holdStartedTask?.cancel()
-            holdStartedTask = nil
-            holdTriggered = false
-            pendingHoldRelease = false
-            isMicTouchDown = false
             isFinalizingVoice = false
             voiceFlowActive = false
             if store.voice.isRecording { store.voice.cancel() }
@@ -196,22 +124,12 @@ public struct ComposerIslandView: View {
             }
         }
         .onChange(of: store.voice.autoCommittedText) { _, autoText in
-            // 系统识别自行收尾时，把已识别出的文字自动落回输入框，避免语音条消失、内容丢失。
+            // 系统自行收尾：把识别文字插回当前光标位置，保留草稿，不自动发送。
             guard let autoText, !autoText.isEmpty else { return }
             store.voice.autoCommittedText = nil
-            holdStartedTask?.cancel()
-            holdStartedTask = nil
-            holdTriggered = false
-            pendingHoldRelease = false
-            isMicTouchDown = false
+            isFinalizingVoice = false
             voiceFlowActive = false
-            let cur = store.chat.inputText
-            store.chat.inputText = cur.isEmpty ? autoText : "\(cur) \(autoText)"
-            if store.prefs.voiceAutoSend {
-                Task { await store.chat.send(store: store) }
-            } else {
-                isInputFocused = true
-            }
+            insertDictatedText(autoText)
         }
         .sheet(isPresented: $showCamera, onDismiss: finishPickerPresentation) {
             CameraHalfSheetView { data, name in
@@ -221,7 +139,6 @@ public struct ComposerIslandView: View {
             .presentationCornerRadius(UUSAYRadius.xxl)
             .presentationDragIndicator(.hidden)
             .presentationBackground(.black)
-            .navigationTransition(.zoom(sourceID: "camera-entry", in: mediaNS))
         }
         // Native system Photos picker sheet: Cancel/Add, search, albums, privacy
         // prompt, Face ID unlock and interactive swipe-to-dismiss are all supplied
@@ -241,158 +158,60 @@ public struct ComposerIslandView: View {
             guard !items.isEmpty else { return }
             loadSelectedPhotos(items)
         }
-        .fullScreenCover(isPresented: $showScanner, onDismiss: finishPickerPresentation) {
-            DocumentScannerView { pages in
-                for (idx, data) in pages.enumerated() {
-                    let name = "scan_\(Int(Date().timeIntervalSince1970))_\(idx + 1).jpg"
-                    store.chat.attachments.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
-                }
-            }
-            .ignoresSafeArea()
-        }
-        .sheet(isPresented: $showHostFilePicker, onDismiss: finishPickerPresentation) {
-            HostFileQuickAttachSheet { filePath in
-                let cur = store.chat.inputText
-                store.chat.inputText = cur.isEmpty ? "请查看主机文件 `\(filePath)` 并分析：" : "\(cur) `\(filePath)`"
-                isInputFocused = true
-            }
-        }
         .fullScreenCover(item: $lightbox, onDismiss: finishPickerPresentation) { target in
             ImageLightboxView(data: target.data, filename: target.name)
         }
     }
 
-    // MARK: - Edit Banner (Doubao Ref Photo 1)
+    // MARK: - Toolbar Above the Island (Work Mode + Autonomy)
 
-    private var editBanner: some View {
+    private var toolbarRow: some View {
         HStack(spacing: UUSAYSpacing.xs) {
-            Capsule()
-                .fill(store.prefs.accentTheme.color)
-                .frame(width: 4, height: UUSAYSpacing.md)
-            Text("修改消息")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Spacer()
+            workModeMenu
+            Spacer(minLength: UUSAYSpacing.xs)
+            permissionChip
+        }
+        .frame(height: 32)
+    }
+
+    private var workModeMenu: some View {
+        let collaborating = store.prefs.teamCollaborationEnabled
+        return Menu {
             Button {
                 HapticsEngine.button(store.prefs, style: .light)
-                withAnimation(Self.contentSpring) {
-                    store.chat.cancelEditing()
-                }
-                isInputFocused = false
+                store.prefs.teamCollaborationEnabled = false
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: UUSAYSize.icon24, height: UUSAYSize.icon24)
-                    .background(Circle().fill(UUSAYTheme.subtleFill(scheme)))
-                    .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                    .contentShape(Rectangle())
+                Label("标准模式", systemImage: collaborating ? "bolt.fill" : "checkmark")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("取消修改")
-        }
-        .padding(.horizontal, UUSAYSpacing.md)
-        .padding(.top, UUSAYSpacing.sm)
-        .padding(.bottom, UUSAYSpacing.xxs)
-    }
-
-    // MARK: - Single Permanent Input Row (Normal ↔ Voice)
-
-    private func inputRow(expanded: CGFloat, tray: CGFloat) -> some View {
-        ZStack(alignment: .trailing) {
-            // Keep the normal row fully interactive underneath while recording:
-            // disabling hit testing here would cancel the in-flight UIKit gesture
-            // on the mic the moment voice UI appears. The voice row on top wins
-            // new touches, while the active mic gesture keeps receiving move/end.
-            normalInputRow(expanded: expanded, tray: tray)
-                .opacity(isVoiceSessionActive ? 0 : 1)
-                .accessibilityHidden(isVoiceSessionActive)
-            if isVoiceSessionActive {
-                voiceRecordingRow
-                    .transition(.opacity)
-            }
-        }
-        .frame(minHeight: UUSAYSize.control + UUSAYSpacing.xs)
-    }
-
-    @ScaledMetric(relativeTo: .body) private var inputFontSize: CGFloat = 16
-
-    private func normalInputRow(expanded: CGFloat, tray: CGFloat) -> some View {
-        @Bindable var chat = store.chat
-
-        return HStack(alignment: .bottom, spacing: 0) {
-            // `+` is always resident in the row — never migrates to another toolbar.
             Button {
-                togglePlus()
+                HapticsEngine.button(store.prefs, style: .soft)
+                store.prefs.teamCollaborationEnabled = true
             } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: UUSAYSize.icon16, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .rotationEffect(.degrees(45 * tray))
-                    .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                    .contentShape(Circle())
+                Label("多代理协作", systemImage: collaborating ? "checkmark" : "person.2")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isPlusExpanded ? "收起功能面板" : "展开附件与快捷功能")
-            .accessibilityIdentifier("composer.plus")
-
-            TextField(
-                chat.isEditing
-                    ? "修改你的消息..."
-                    : (chat.isStreaming ? "补充指令..." : "发消息或按住说话"),
-                text: $chat.inputText,
-                axis: .vertical
+        } label: {
+            HStack(spacing: UUSAYSpacing.xxs) {
+                Image(systemName: collaborating ? "person.2.fill" : "slider.horizontal.3")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 14, height: 14)
+                Text("工作模式")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+            }
+            .foregroundStyle(collaborating ? store.prefs.accentTheme.color : Color.primary)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(
+                Capsule().fill(collaborating ? store.prefs.accentTheme.color.opacity(0.14) : UUSAYTheme.subtleFill(scheme))
             )
-            .lineLimit(1...6)
-            .font(.system(size: inputFontSize * store.prefs.textScale))
-            .focused($isInputFocused)
-            .accessibilityIdentifier("composer.input")
-            .submitLabel(.return)
-            .padding(.vertical, UUSAYSpacing.sm)
-            .frame(minHeight: UUSAYSize.control)
-
-            if !chat.isEditing {
-                // Always mounted, revealed by width from the trailing edge. Focus,
-                // typing and the + tray all drive the exact same layout animation,
-                // so the chip grows in place instead of flying in from a corner.
-                permissionChipSlot(progress: expanded)
-            }
-
-            // Voice is never removed by expansion. It yields the trailing slot
-            // only when there is an actual send/stop/confirm action to show.
-            trailingInputControl
+            .contentShape(Capsule())
         }
-        .padding(.horizontal, UUSAYSpacing.xs)
-        .padding(.vertical, UUSAYSpacing.xxs)
-    }
-
-    @ViewBuilder
-    private var trailingInputControl: some View {
-        if store.chat.isEditing {
-            confirmEditOrbButton
-        } else if store.chat.isStreaming && !canSend {
-            stopOrbButton
-        } else if canSend {
-            sendOrbButton(enabled: true)
-        } else {
-            micControlButton
-        }
-    }
-
-    // MARK: - Permission Chip (popover keeps focus & expanded controls stable)
-
-    private func permissionChipSlot(progress: CGFloat) -> some View {
-        // The slot reserves the final trailing space from the same animated
-        // progress as the shell, and the chip scales/fades from its own trailing
-        // anchor in place — never clipped by a hard vertical slot edge.
-        permissionChip
-            .fixedSize(horizontal: true, vertical: false)
-            .scaleEffect(0.72 + 0.28 * progress, anchor: .trailing)
-            .opacity(progress)
-            .frame(width: permissionChipWidth * progress, alignment: .trailing)
-            .allowsHitTesting(showsExpandedControls)
-            .accessibilityHidden(!showsExpandedControls)
-            .padding(.trailing, UUSAYSpacing.xxs * progress)
+        .buttonStyle(.plain)
+        .accessibilityLabel("工作模式")
+        .accessibilityValue(collaborating ? "多代理协作" : "标准模式")
+        .accessibilityIdentifier("composer.workMode")
     }
 
     private var permissionChip: some View {
@@ -403,30 +222,29 @@ public struct ComposerIslandView: View {
         } label: {
             HStack(spacing: UUSAYSpacing.xxs) {
                 Image(systemName: store.rootTakeoverActive ? "flame.fill" : store.autonomyMode.symbolName)
-                    .font(.system(size: UUSAYSize.icon16, weight: .semibold))
-                    .frame(width: UUSAYSize.icon16, height: UUSAYSize.icon16)
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 14, height: 14)
                 Text(store.rootTakeoverActive ? "接管" : store.autonomyMode.shortTitle)
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
             }
             .foregroundStyle(permColor)
-            .padding(.horizontal, UUSAYSpacing.xs)
-            .frame(height: UUSAYSize.icon32)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
             .background(Capsule().fill(permColor.opacity(0.14)))
-            .frame(height: UUSAYSize.control, alignment: .center)
-            .contentShape(Rectangle())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .popover(isPresented: $permissionPickerPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
             permissionPopover
                 .presentationCompactAdaptation(.popover)
-                // iOS 26's default popover chrome is almost fully transparent and
-                // has no usable backdrop blur over the chat canvas, so the big
-                // empty-state title and messages bleed straight through the menu.
-                // Give the popover a real material surface so it stays readable.
                 .presentationBackground(.regularMaterial)
         }
         .accessibilityLabel("切换权限模式")
+        .accessibilityValue(store.rootTakeoverActive ? "接管" : store.autonomyMode.title)
+        .accessibilityIdentifier("composer.permission")
     }
 
     private var permissionPopover: some View {
@@ -469,196 +287,211 @@ public struct ComposerIslandView: View {
                 }
                 .buttonStyle(.plain)
             }
-
-            Rectangle()
-                .fill(UUSAYTheme.hairline(scheme))
-                .frame(height: 0.6)
-                .padding(.vertical, UUSAYSpacing.xxs)
-
-            Toggle(isOn: Binding(
-                get: { store.prefs.teamCollaborationEnabled },
-                set: { store.prefs.teamCollaborationEnabled = $0 }
-            )) {
-                Label("多代理协作模式", systemImage: "person.2")
-                    .font(.subheadline)
-            }
-            .tint(permColor)
-            .padding(.horizontal, UUSAYSpacing.sm)
-            .frame(minHeight: UUSAYSize.control)
         }
         .padding(.bottom, UUSAYSpacing.xs)
         .frame(width: 286)
     }
 
-    // MARK: - `+` Tray (inside the very same shell, natural height)
+    // MARK: - Island Body
 
-    private var integratedPlusTray: some View {
-        VStack(alignment: .leading, spacing: UUSAYSpacing.sm) {
-            HStack(spacing: UUSAYSpacing.xs) {
-                trayTile("照片", symbol: "photo.on.rectangle") {
-                    beginPickerPresentation()
-                    showPhotosSheet = true
-                }
-
-                trayTile("拍照", symbol: "camera") {
-                    beginPickerPresentation()
-                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                        showCamera = true
-                    } else {
-                        finishPickerPresentation()
-                        store.showToast("当前设备不支持相机", isError: true)
-                    }
-                }
-                .matchedTransitionSource(id: "camera-entry", in: mediaNS)
-
-                trayTile("文件", symbol: "paperclip") {
-                    beginPickerPresentation()
-                    presentDocumentPicker()
-                }
+    @ViewBuilder
+    private var islandBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if store.chat.isEditing, !isVoiceSessionActive {
+                editBanner
             }
 
-            // Fixed 44pt hit row: avoids a flexible-height horizontal ScrollView
-            // changing the shell's measured height during the reveal animation.
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: UUSAYSpacing.xs) {
-                    trayPill("扫描文档", symbol: "doc.viewfinder") {
-                        beginPickerPresentation()
-                        if VNDocumentCameraViewController.isSupported {
-                            showScanner = true
-                        } else {
-                            finishPickerPresentation()
-                            store.showToast("当前设备不支持文档扫描", isError: true)
-                        }
-                    }
-                    trayPill("主机文件", symbol: "doc.badge.gearshape") {
-                        beginPickerPresentation()
-                        showHostFilePicker = true
-                    }
-                    trayPill("一键体检", symbol: "waveform.path.ecg") {
-                        closePlus()
-                        let checkPrompt = "请检查当前主机 5 个核心服务、内存占用与安全校验状态，给我简明结论。"
-                        // 若输入框里已有未发送的草稿，和体检指令合并发送而不是直接覆盖，
-                        // 既不丢用户写了一半的内容，也避免发送后再异步还回草稿与切会话竞态。
-                        let existing = store.chat.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        store.chat.inputText = existing.isEmpty ? checkPrompt : "\(existing)\n\n\(checkPrompt)"
-                        Task { await store.chat.send(store: store) }
-                    }
-                    Button {
-                        HapticsEngine.button(store.prefs, style: .soft)
-                        store.prefs.teamCollaborationEnabled.toggle()
-                    } label: {
-                        HStack(spacing: UUSAYSpacing.xxs) {
-                            Image(systemName: store.prefs.teamCollaborationEnabled ? "checkmark.circle.fill" : "person.2")
-                                .font(.system(size: 12, weight: .semibold))
-                                .frame(width: UUSAYSize.icon16, height: UUSAYSize.icon16)
-                            Text("协作模式")
-                                .font(.caption.weight(.medium))
-                        }
-                        .foregroundStyle(store.prefs.teamCollaborationEnabled ? Color.white : Color.primary)
-                        .padding(.horizontal, UUSAYSpacing.sm)
-                        .frame(height: UUSAYSize.icon32)
-                        .background(
-                            Capsule().fill(store.prefs.teamCollaborationEnabled ? store.prefs.accentTheme.color : UUSAYTheme.subtleFill(scheme))
-                        )
-                        .frame(height: UUSAYSize.control)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.vertical, 0)
+            if !store.chat.attachments.isEmpty, !isVoiceSessionActive {
+                attachmentStrip
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
-            .scrollIndicators(.hidden)
-            .frame(height: UUSAYSize.control)
 
-            Rectangle()
-                .fill(UUSAYTheme.hairline(scheme))
-                .frame(height: 0.6)
+            if isVoiceSessionActive {
+                voiceRecordingRow
+                    .transition(.opacity)
+            } else {
+                normalInputRow
+                    .transition(.opacity)
+            }
         }
-        .padding(.horizontal, UUSAYSpacing.sm)
-        .padding(.top, UUSAYSpacing.sm)
-        .padding(.bottom, UUSAYSpacing.xs)
+        .uusayGlassRect(cornerRadius: Self.shellRadius, interactive: false)
     }
 
-    private func trayTile(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: UUSAYSpacing.xs) {
-                Image(systemName: symbol)
-                    .font(.system(size: 20, weight: .medium))
+    // MARK: - Edit Banner
+
+    private var editBanner: some View {
+        HStack(spacing: UUSAYSpacing.xs) {
+            Capsule()
+                .fill(store.prefs.accentTheme.color)
+                .frame(width: 4, height: UUSAYSpacing.md)
+            Text("修改消息")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button {
+                HapticsEngine.button(store.prefs, style: .light)
+                withAnimation(Self.contentSpring) {
+                    store.chat.cancelEditing()
+                }
+                isInputFocused = false
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.secondary)
                     .frame(width: UUSAYSize.icon24, height: UUSAYSize.icon24)
-                Text(title)
-                    .font(.caption.weight(.medium))
+                    .background(Circle().fill(UUSAYTheme.subtleFill(scheme)))
+                    .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                    .contentShape(Rectangle())
             }
-            .foregroundStyle(.primary)
-            .frame(maxWidth: .infinity)
-            .frame(height: UUSAYSize.tile)
-            .background(
-                RoundedRectangle(cornerRadius: UUSAYRadius.concentric(outer: Self.shellRadius, inset: UUSAYSpacing.sm), style: .continuous)
-                    .fill(UUSAYTheme.subtleFill(scheme))
-            )
+            .buttonStyle(.plain)
+            .accessibilityLabel("取消修改")
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, UUSAYSpacing.md)
+        .padding(.top, UUSAYSpacing.xs)
+        .padding(.bottom, UUSAYSpacing.xxs)
     }
 
-    private func trayPill(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: UUSAYSpacing.xxs) {
-                Image(systemName: symbol)
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(width: UUSAYSize.icon16, height: UUSAYSize.icon16)
-                Text(title)
-                    .font(.caption.weight(.medium))
+    // MARK: - Normal Input Row (single line → 4 lines → internal scroll)
+
+    private var normalInputRow: some View {
+        @Bindable var chat = store.chat
+
+        return HStack(alignment: .top, spacing: 0) {
+            plusMenu
+
+            ZStack(alignment: .bottomTrailing) {
+                ComposerTextView(
+                    text: $chat.inputText,
+                    contentHeight: $textViewHeight,
+                    fontSize: effectiveFontSize,
+                    maxLines: Self.maxInputLines,
+                    isFocused: $isInputFocused,
+                    proxy: textProxy
+                )
+                .frame(height: max(textViewHeight, 20))
+                .padding(.vertical, Self.textVerticalPadding)
+                .padding(.leading, 2)
+                .padding(.trailing, trailingReserve + UUSAYSpacing.xxs)
+                .overlay(alignment: .topLeading) {
+                    if chat.inputText.isEmpty {
+                        Text(inputPlaceholder)
+                            .font(.system(size: effectiveFontSize))
+                            .foregroundStyle(Color(uiColor: .placeholderText))
+                            .lineLimit(1)
+                            .padding(.top, Self.textVerticalPadding)
+                            .padding(.leading, 2)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+
+                trailingInputControls
+                    .frame(height: UUSAYSize.control, alignment: .bottom)
+                    .padding(.bottom, UUSAYSpacing.xxs)
             }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, UUSAYSpacing.sm)
-            .frame(height: UUSAYSize.icon32)
-            .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
-            .frame(height: UUSAYSize.control)
-            .contentShape(Rectangle())
+            .frame(minHeight: Self.singleLineHeight, alignment: .top)
         }
-        .buttonStyle(.plain)
+        .frame(minHeight: Self.singleLineHeight)
+        .padding(.horizontal, UUSAYSpacing.xs)
     }
 
-    // MARK: - Action Orbs & Dual-Mode Mic (Tap OR Press-and-Hold + Slide-Up Cancel)
+    private var plusMenu: some View {
+        Menu {
+            Button {
+                beginPickerPresentation()
+                showPhotosSheet = true
+            } label: {
+                Label("照片", systemImage: "photo.on.rectangle")
+            }
+
+            Button {
+                beginPickerPresentation()
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    showCamera = true
+                } else {
+                    finishPickerPresentation()
+                    store.showToast("当前设备不支持相机", isError: true)
+                }
+            } label: {
+                Label("拍照", systemImage: "camera")
+            }
+
+            Button {
+                beginPickerPresentation()
+                presentDocumentPicker()
+            } label: {
+                Label("文件", systemImage: "paperclip")
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: UUSAYSize.icon16, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .tint(.primary)
+        .padding(.top, UUSAYSpacing.xxs)
+        .accessibilityLabel("添加照片、拍照或文件")
+        .accessibilityIdentifier("composer.plus")
+    }
+
+    @ViewBuilder
+    private var trailingInputControls: some View {
+        if store.chat.isEditing {
+            confirmEditOrbButton
+        } else if store.chat.isStreaming && !canSend {
+            stopOrbButton
+        } else {
+            HStack(spacing: 0) {
+                micControlButton
+                if canSend {
+                    sendOrbButton(enabled: true)
+                        .transition(.opacity.combined(with: .scale(scale: 0.86)))
+                }
+            }
+        }
+    }
+
+    // MARK: - Action Buttons
 
     private var micControlButton: some View {
-        // A single UIKit control draws the mic AND owns the gesture. Putting a
-        // transparent recognizer under/over a SwiftUI Image inside a glassEffect
-        // was fragile; a real UIView on top always receives the touch.
-        MicHoldControl(
-            onBegan: micTouchBegan,
-            onMoved: micTouchMoved,
-            onEnded: micTouchEnded,
-            onCancelled: micTouchCancelled
-        )
-        .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("轻点听写，按住说话，松开发送，上滑取消")
-        .accessibilityAction {
+        Button {
+            HapticsEngine.voice(store.prefs)
+            restoreFocusAfterVoice = isInputFocused
+            voiceFlowActive = true
             Task { await startTapVoice() }
+        } label: {
+            Image(systemName: "mic")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("语音输入")
+        .accessibilityIdentifier("composer.mic")
     }
 
     private func sendOrbButton(enabled: Bool) -> some View {
         Button {
-            closePlus()
             if store.prefs.dismissKeyboardOnSend { isInputFocused = false }
             Task { await store.chat.send(store: store) }
         } label: {
-            Image(systemName: store.chat.isStreaming ? "arrow.turn.up.right" : "arrow.up")
+            Image(systemName: "arrow.up")
                 .font(.system(size: UUSAYSize.icon16, weight: .bold))
                 .foregroundStyle(enabled ? Color.white : Color.secondary)
                 .frame(width: UUSAYSize.icon32, height: UUSAYSize.icon32)
                 .background(
                     Circle().fill(enabled ? store.prefs.accentTheme.color : UUSAYTheme.subtleFill(scheme))
                 )
+                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .frame(width: 44, height: 44)
-        .contentShape(Rectangle())
         .accessibilityLabel(store.chat.isStreaming ? "发送补充指令" : "发送消息")
+        .accessibilityIdentifier("composer.send")
     }
 
     private var confirmEditOrbButton: some View {
@@ -674,11 +507,11 @@ public struct ComposerIslandView: View {
                 .background(
                     Circle().fill(enabled ? store.prefs.accentTheme.color : UUSAYTheme.subtleFill(scheme))
                 )
+                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .frame(width: 44, height: 44)
-        .contentShape(Rectangle())
         .accessibilityLabel("确认修改并重新生成")
     }
 
@@ -693,106 +526,83 @@ public struct ComposerIslandView: View {
                 .frame(width: UUSAYSpacing.sm, height: UUSAYSpacing.sm)
                 .frame(width: UUSAYSize.icon32, height: UUSAYSize.icon32)
                 .background(Circle().fill(Color.primary))
+                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(width: 44, height: 44)
-        .contentShape(Rectangle())
         .accessibilityLabel("停止生成")
     }
 
-    // MARK: - Voice Status Strip (extends the island upward while recording)
+    // MARK: - Voice Recording State (in-place inside the same island)
 
-    private var voiceStatusStrip: some View {
-        let canceling = store.voice.isCancelingHold
-        return HStack(spacing: UUSAYSpacing.xs) {
-            Circle()
-                .fill(canceling ? Color.red : store.prefs.accentTheme.color)
-                .frame(width: 6, height: 6)
-            Text(voiceStatusText)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(canceling ? Color.red : Color.secondary)
-            .lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, UUSAYSpacing.sm)
-        .padding(.top, UUSAYSpacing.xs)
-        .frame(height: Self.voiceStatusHeight, alignment: .topLeading)
-    }
-
-    // MARK: - Voice Recording Row (same shell, same row, same 48pt height)
-
-    private var voiceStatusText: String {
-        let canceling = store.voice.isCancelingHold
-        if canceling { return "松开取消" }
-        if !store.voice.isRecording { return "正在准备语音输入…" }
-        return store.voice.isHoldMode ? "松开发送 · 上滑取消" : "正在聆听，完成后点确认"
+    private var voiceStatusCaption: String {
+        if isFinalizingVoice { return "正在整理…" }
+        if store.voice.isRecording { return "正在聆听" }
+        return "正在准备…"
     }
 
     private var voiceRecordingRow: some View {
-        let canceling = store.voice.isCancelingHold
-        let barColor: Color = canceling ? .red : store.prefs.accentTheme.color
-        let ready = store.voice.isRecording
-        return HStack(spacing: 8) {
-            Button {
-                HapticsEngine.voice(store.prefs)
-                cancelVoiceSession(showToast: false)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(UUSAYTheme.subtleFill(scheme)))
-            }
-            .buttonStyle(.plain)
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
-            .accessibilityLabel("取消语音")
+        let barColor = store.prefs.accentTheme.color
+        return VStack(spacing: 2) {
+            HStack(spacing: 0) {
+                Button {
+                    HapticsEngine.voice(store.prefs)
+                    cancelVoiceSession()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(UUSAYTheme.subtleFill(scheme)))
+                        .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("取消语音")
+                .accessibilityIdentifier("composer.voice.cancel")
 
-            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+
                 HStack(alignment: .center, spacing: 2.5) {
                     ForEach(Array(store.voice.audioLevels.enumerated()), id: \.offset) { _, lvl in
                         Capsule()
                             .fill(barColor)
-                            .frame(width: 3, height: max(5, CGFloat(lvl) * 22))
+                            .frame(width: 3, height: max(4, CGFloat(lvl) * 24))
                             .animation(.easeOut(duration: 0.10), value: lvl)
                     }
                 }
-                .frame(width: 56, alignment: .leading)
+                .frame(width: 86, height: 28, alignment: .center)
                 .clipped()
 
-                Text(
-                    !ready
-                        ? "正在准备…"
-                        : (store.voice.transcript.isEmpty
-                            ? (store.voice.isHoldMode ? "正在说话…" : "正在聆听…")
-                            : store.voice.transcript)
-                )
-                .font(.system(size: 15 * store.prefs.textScale))
-                .foregroundStyle(store.voice.transcript.isEmpty ? .secondary : .primary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer(minLength: 0)
+
+                Button {
+                    HapticsEngine.voice(store.prefs)
+                    finishVoice()
+                } label: {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(barColor))
+                        .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("完成语音输入")
+                .accessibilityIdentifier("composer.voice.confirm")
             }
 
-            Button {
-                HapticsEngine.voice(store.prefs)
-                finishVoice(forceAutoSend: false)
-            } label: {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(barColor))
-            }
-            .buttonStyle(.plain)
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
-            .accessibilityLabel("完成语音输入")
+            Text(voiceStatusCaption)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(UUSAYTheme.secondaryText(scheme))
+                .frame(maxWidth: .infinity, alignment: .center)
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .frame(minHeight: 48)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity)
+        .accessibilityIdentifier("composer.voice")
     }
 
     // MARK: - Attachment Preview Strip
@@ -801,68 +611,101 @@ public struct ComposerIslandView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: UUSAYSpacing.xs) {
                 ForEach(store.chat.attachments) { att in
-                    ZStack(alignment: .topTrailing) {
-                        Group {
-                            if att.isImage {
-                                AttachmentThumbnailView(att: att)
-                                    .onTapGesture {
-                                        beginPickerPresentation()
-                                        lightbox = LightboxTarget(data: att.data, name: att.filename)
-                                    }
-                            } else {
-                                VStack(spacing: UUSAYSpacing.xxs) {
-                                    Image(systemName: "doc.text")
-                                        .font(.system(size: 20))
-                                        .frame(width: UUSAYSize.icon24, height: UUSAYSize.icon24)
-                                        .foregroundStyle(.primary)
-                                    Text(att.filename)
-                                        .font(.caption2)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.center)
-                                }
-                                .padding(UUSAYSpacing.xs)
-                                .frame(width: UUSAYSize.tile, height: UUSAYSize.tile)
-                                .background(
-                                    RoundedRectangle(cornerRadius: UUSAYRadius.md, style: .continuous)
-                                        .fill(UUSAYTheme.subtleFill(scheme))
-                                )
-                            }
-                        }
-
-                        Button {
-                            withAnimation(UUSAYMotion.quick) {
-                                store.chat.attachments.removeAll { $0.id == att.id }
-                            }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: UUSAYSize.icon24, height: UUSAYSize.icon24)
-                                .background(Circle().fill(Color.black.opacity(0.78)))
-                                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("移除附件 \(att.filename)")
+                    if att.isImage {
+                        imageAttachmentChip(att)
+                    } else {
+                        fileAttachmentChip(att)
                     }
                 }
             }
-            .padding(.horizontal, UUSAYSpacing.sm)
+            .padding(.horizontal, UUSAYSpacing.xs)
+            .padding(.top, 6)
+            .padding(.bottom, 4)
         }
         .scrollIndicators(.hidden)
-        .padding(.top, UUSAYSpacing.xxs)
-        .padding(.bottom, UUSAYSpacing.xs)
+        .frame(height: 56)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(UUSAYTheme.hairline(scheme))
+                .frame(height: 0.6)
+                .padding(.horizontal, UUSAYSpacing.xs)
+        }
+    }
+
+    private func imageAttachmentChip(_ att: PendingAttachment) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Button {
+                beginPickerPresentation()
+                lightbox = LightboxTarget(data: att.data, name: att.filename)
+            } label: {
+                AttachmentThumbnailView(att: att, size: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("查看附件 \(att.filename)")
+
+            Button {
+                removeAttachment(att)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(Circle().fill(Color.black.opacity(0.78)))
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.9), lineWidth: 1))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .offset(x: 4, y: -4)
+            .accessibilityLabel("移除附件 \(att.filename)")
+        }
+        .frame(width: 46, height: 46)
+    }
+
+    private func fileAttachmentChip(_ att: PendingAttachment) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "doc.text")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: 16, height: 16)
+            Text(att.filename)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 140, alignment: .leading)
+            Button {
+                removeAttachment(att)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("移除附件 \(att.filename)")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 2)
+        .frame(height: 40)
+        .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
+        .overlay(Capsule().strokeBorder(UUSAYTheme.hairline(scheme), lineWidth: 0.6))
+    }
+
+    private func removeAttachment(_ att: PendingAttachment) {
+        withAnimation(UUSAYMotion.quick) {
+            store.chat.attachments.removeAll { $0.id == att.id }
+        }
     }
 
     // MARK: - Helpers
 
     private func beginPickerPresentation() {
         restoreFocusAfterPicker = isInputFocused
-        keepControlsExpanded = true
     }
 
     private func finishPickerPresentation() {
-        keepControlsExpanded = false
         guard restoreFocusAfterPicker else { return }
         restoreFocusAfterPicker = false
         Task { @MainActor in
@@ -956,257 +799,292 @@ public struct ComposerIslandView: View {
         }
     }
 
-    private func togglePlus() {
-        HapticsEngine.button(store.prefs, style: .light)
-        // One path for keyboard-visible and keyboard-hidden states. The chat
-        // screen no longer lets SwiftUI's automatic keyboard avoidance relayout
-        // the scroll view when the keyboard is up; it owns that inset itself, so
-        // growing the bar is the same single layout animation in both states.
-        isPlusExpanded.toggle()
-    }
+    // MARK: - Voice State Machine (tap mic → listen in place → confirm inserts at cursor)
 
-    private func closePlus() {
-        guard isPlusExpanded else { return }
-        isPlusExpanded = false
-    }
-
-    // MARK: - Voice State Machine (touch down → hold → release / slide cancel)
-
-    private func micTouchBegan() {
-        guard !store.voice.isRecording, !isFinalizingVoice, !holdStartInFlight else { return }
-        isMicTouchDown = true
-        holdTriggered = false
-        pendingHoldRelease = false
-        // Show the voice surface immediately — feedback starts on touch-down,
-        // not after permission checks / audio engine startup finish.
+    private func startTapVoice() async {
+        guard !isFinalizingVoice else { return }
+        isInputFocused = false
         voiceFlowActive = true
-        holdStartedTask?.cancel()
-        holdStartedTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(240))
-            guard !Task.isCancelled, isMicTouchDown else { return }
-            holdTriggered = true
-            HapticsEngine.voice(store.prefs)
-            await beginVoice(holdMode: true)
-        }
-    }
-
-    private func micTouchMoved(_ translationY: CGFloat) {
-        guard isMicTouchDown else { return }
-        let holdMode = holdTriggered || store.voice.isHoldMode
-        guard holdMode else { return }
-        let canceling = translationY < -56
-        if canceling != store.voice.isCancelingHold {
-            withAnimation(UUSAYMotion.quick) {
-                store.voice.isCancelingHold = canceling
-            }
-            HapticsEngine.button(store.prefs, style: .light)
-        }
-    }
-
-    private func micTouchEnded() {
-        guard isMicTouchDown else { return }
-        isMicTouchDown = false
-        holdStartedTask?.cancel()
-        holdStartedTask = nil
-        let wasHold = holdTriggered
-        holdTriggered = false
-        if wasHold {
-            if holdStartInFlight {
-                pendingHoldRelease = true
-                return
-            }
-            if store.voice.isRecording {
-                if store.voice.isCancelingHold {
-                    cancelVoiceSession(showToast: true)
-                } else {
-                    finishVoice(forceAutoSend: true)
-                }
-            } else if !isFinalizingVoice {
-                pendingHoldRelease = true
-                voiceFlowActive = false
-            }
-        } else {
-            // Short tap = tap-to-dictate mode.
-            Task { await startTapVoice() }
-        }
-    }
-
-    private func micTouchCancelled() {
-        isMicTouchDown = false
-        holdStartedTask?.cancel()
-        holdStartedTask = nil
-        holdTriggered = false
-        pendingHoldRelease = false
-        if store.voice.isRecording {
-            cancelVoiceSession(showToast: true)
-        } else if !holdStartInFlight {
+        let ok = await store.voice.start(localeIdentifier: store.prefs.voiceLocale, holdMode: false)
+        if !ok {
             voiceFlowActive = false
+            if let err = store.voice.errorMessage {
+                store.voice.errorMessage = nil
+                store.showToast(err, isError: true)
+            }
         }
     }
 
-    private func cancelVoiceSession(showToast: Bool) {
-        holdStartedTask?.cancel()
-        holdStartedTask = nil
-        holdTriggered = false
-        pendingHoldRelease = false
-        isMicTouchDown = false
+    private func cancelVoiceSession() {
         isFinalizingVoice = false
         if store.voice.isRecording || voiceFlowActive {
             store.voice.cancel()
         }
         store.voice.isCancelingHold = false
         voiceFlowActive = false
-        if showToast { store.showToast("已取消语音") }
-    }
-
-    private func startTapVoice() async {
-        guard !isFinalizingVoice else { return }
-        voiceFlowActive = true
-        HapticsEngine.voice(store.prefs)
-        await beginVoice(holdMode: false)
-        if !store.voice.isRecording, !holdStartInFlight {
-            voiceFlowActive = false
+        if restoreFocusAfterVoice {
+            restoreFocusAfterVoice = false
+            isInputFocused = true
         }
     }
 
-    private func beginVoice(holdMode: Bool) async {
-        closePlus()
-        isInputFocused = false
-        holdStartInFlight = true
-        let ok = await store.voice.start(localeIdentifier: store.prefs.voiceLocale, holdMode: holdMode)
-        holdStartInFlight = false
-        if !ok {
-            pendingHoldRelease = false
-            voiceFlowActive = false
-            if let err = store.voice.errorMessage {
-                store.voice.errorMessage = nil
-                store.showToast(err, isError: true)
-            }
-            return
-        }
-        guard holdMode else { return }
-        // Finger lifted while microphone permission / engine startup was still in flight.
-        if pendingHoldRelease || !isMicTouchDown {
-            pendingHoldRelease = false
-            guard store.voice.isHoldMode else { return }
-            if store.voice.isCancelingHold {
-                cancelVoiceSession(showToast: true)
-            } else {
-                finishVoice(forceAutoSend: true)
-            }
-        }
-    }
-
-    private func finishVoice(forceAutoSend: Bool) {
+    private func finishVoice() {
         guard !isFinalizingVoice else { return }
         isFinalizingVoice = true
         Task { @MainActor in
-            // Let the recognizer flush the last words before collecting text;
-            // immediately cancelling here used to drop the tail of short utterances.
             let text = await store.voice.stopAndCollect()
             isFinalizingVoice = false
-            store.voice.isCancelingHold = false
             voiceFlowActive = false
-            if text.isEmpty {
-                if forceAutoSend {
-                    store.showToast("没有识别到语音内容", isError: true)
-                }
+            guard !text.isEmpty else {
+                store.showToast("没有识别到语音内容", isError: true)
                 return
             }
-            let cur = store.chat.inputText
-            store.chat.inputText = cur.isEmpty ? text : "\(cur) \(text)"
-            if forceAutoSend || store.prefs.voiceAutoSend {
-                Task { await store.chat.send(store: store) }
-            } else {
-                isInputFocused = true
-            }
+            insertDictatedText(text)
         }
     }
 
+    /// 把识别结果插入光标位置（没有光标记录时追加到草稿末尾），保留原草稿且不自动发送。
+    private func insertDictatedText(_ text: String) {
+        let current = store.chat.inputText
+        let ns = current as NSString
+        let rawRange = textProxy.lastSelection ?? NSRange(location: ns.length, length: 0)
+        let location = max(0, min(rawRange.location == NSNotFound ? ns.length : rawRange.location, ns.length))
+        let length = max(0, min(rawRange.length, ns.length - location))
+        let safeRange = NSRange(location: location, length: length)
+        let updated = ns.replacingCharacters(in: safeRange, with: text)
+        let newCursor = location + (text as NSString).length
+        textProxy.pendingSelection = NSRange(location: newCursor, length: 0)
+        store.chat.inputText = updated
+        isInputFocused = true
+    }
 }
 
-/// A real UIKit control for the mic button: it draws the SF Symbol and owns an
-/// eager long-press recognizer. Keeping the touch target itself as a UIView (on
-/// top, with nothing covering it) removes the SwiftUI hit-testing fragility of
-/// the previous transparent-overlay approach.
-private struct MicHoldControl: UIViewRepresentable {
-    let onBegan: () -> Void
-    let onMoved: (CGFloat) -> Void
-    let onEnded: () -> Void
-    let onCancelled: () -> Void
+// MARK: - UIKit Multiline Text View (max 4 visible lines, internal scroll, cursor-aware)
 
-    @MainActor
-    final class Coordinator: NSObject {
-        var parent: MicHoldControl
-        var startY: CGFloat = 0
+@MainActor
+final class ComposerTextProxy {
+    weak var textView: UITextView?
+    var lastSelection: NSRange?
+    var pendingSelection: NSRange?
+}
 
-        init(_ parent: MicHoldControl) { self.parent = parent }
-
-        @objc func handlePress(_ recognizer: UILongPressGestureRecognizer) {
-            // Use window coordinates: dismissing the keyboard moves the composer
-            // (and this view) down while the finger stays put. View-local coordinates
-            // would suddenly shift by hundreds of points and falsely trigger cancel.
-            let location = recognizer.location(in: nil)
-            switch recognizer.state {
-            case .began:
-                startY = location.y
-                parent.onBegan()
-            case .changed:
-                parent.onMoved(location.y - startY)
-            case .ended:
-                parent.onEnded()
-            case .cancelled, .failed:
-                parent.onCancelled()
-            default:
-                break
-            }
-        }
-    }
+private struct ComposerTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var contentHeight: CGFloat
+    let fontSize: CGFloat
+    let maxLines: Int
+    let isFocused: FocusState<Bool>.Binding
+    let proxy: ComposerTextProxy
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeUIView(context: Context) -> UIView {
-        let container = UIView()
-        container.backgroundColor = .clear
-        container.isOpaque = false
-        container.isUserInteractionEnabled = true
-
-        let config = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
-        let imageView = UIImageView(image: UIImage(systemName: "mic", withConfiguration: config))
-        imageView.tintColor = .label
-        imageView.contentMode = .center
-        imageView.isUserInteractionEnabled = false
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(imageView)
-        NSLayoutConstraint.activate([
-            imageView.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            imageView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            imageView.widthAnchor.constraint(equalToConstant: 44),
-            imageView.heightAnchor.constraint(equalToConstant: 44)
-        ])
-
-        let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePress(_:)))
-        press.minimumPressDuration = 0.01
-        press.allowableMovement = 10_000
-        press.cancelsTouchesInView = true
-        press.delaysTouchesBegan = false
-        press.delaysTouchesEnded = false
-        container.addGestureRecognizer(press)
-        return container
+    func makeUIView(context: Context) -> AutoSizingTextView {
+        let tv = AutoSizingTextView()
+        tv.delegate = context.coordinator
+        tv.backgroundColor = .clear
+        tv.isOpaque = false
+        tv.textColor = .label
+        tv.textContainerInset = .zero
+        tv.textContainer.lineFragmentPadding = 0
+        tv.textContainer.widthTracksTextView = true
+        tv.isScrollEnabled = true
+        tv.alwaysBounceVertical = false
+        tv.showsVerticalScrollIndicator = false
+        tv.isDirectionalLockEnabled = true
+        tv.font = .systemFont(ofSize: fontSize)
+        tv.text = text
+        tv.accessibilityIdentifier = "composer.input"
+        tv.accessibilityLabel = "输入消息"
+        tv.onWidthChange = { [weak coordinator = context.coordinator] in
+            coordinator?.scheduleRecalculate()
+        }
+        context.coordinator.textView = tv
+        proxy.textView = tv
+        context.coordinator.applyPendingSelection()
+        DispatchQueue.main.async {
+            context.coordinator.recalculate()
+            context.coordinator.syncFocus()
+        }
+        return tv
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
+    func updateUIView(_ uiView: AutoSizingTextView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.textView = uiView
+        proxy.textView = uiView
+        context.coordinator.applyFontIfNeeded()
+        context.coordinator.syncText()
+        context.coordinator.applyPendingSelection()
+        context.coordinator.syncFocus()
+        context.coordinator.recalculate()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: ComposerTextView
+        weak var textView: AutoSizingTextView?
+        private var lastRecalcWidth: CGFloat = 0
+        private var recalcScheduled = false
+        private var applyingExternalText = false
+
+        init(_ parent: ComposerTextView) {
+            self.parent = parent
+        }
+
+        func applyFontIfNeeded() {
+            guard let textView else { return }
+            let font = UIFont.systemFont(ofSize: parent.fontSize)
+            if textView.font?.pointSize != font.pointSize {
+                textView.font = font
+                recalcScheduled = false
+                recalculate()
+            }
+        }
+
+        func syncText() {
+            guard let textView else { return }
+            guard textView.text != parent.text else { return }
+            applyingExternalText = true
+            textView.text = parent.text
+            applyingExternalText = false
+            let length = (parent.text as NSString).length
+            let current = textView.selectedRange
+            if current.location == NSNotFound || current.location > length {
+                textView.selectedRange = NSRange(location: length, length: 0)
+            } else if current.location + current.length > length {
+                textView.selectedRange = NSRange(location: current.location, length: max(0, length - current.location))
+            }
+        }
+
+        func applyPendingSelection() {
+            guard let textView, let pending = parent.proxy.pendingSelection else { return }
+            let length = ((textView.text ?? "") as NSString).length
+            let location = max(0, min(pending.location == NSNotFound ? length : pending.location, length))
+            let range = NSRange(location: location, length: 0)
+            textView.selectedRange = range
+            parent.proxy.lastSelection = range
+            parent.proxy.pendingSelection = nil
+            DispatchQueue.main.async { [weak textView] in
+                textView?.scrollRangeToVisible(range)
+            }
+        }
+
+        func syncFocus() {
+            guard let textView else { return }
+            let wantsFocus = parent.isFocused.wrappedValue
+            if wantsFocus, !textView.isFirstResponder {
+                DispatchQueue.main.async { [weak self, weak textView] in
+                    guard let self, let textView else { return }
+                    if self.parent.isFocused.wrappedValue, !textView.isFirstResponder {
+                        textView.becomeFirstResponder()
+                    }
+                }
+            } else if !wantsFocus, textView.isFirstResponder {
+                DispatchQueue.main.async { [weak self, weak textView] in
+                    guard let self, let textView else { return }
+                    if !self.parent.isFocused.wrappedValue, textView.isFirstResponder {
+                        textView.resignFirstResponder()
+                    }
+                }
+            }
+        }
+
+        func scheduleRecalculate() {
+            guard !recalcScheduled else { return }
+            recalcScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                self?.recalcScheduled = false
+                self?.recalculate()
+            }
+        }
+
+        func recalculate() {
+            guard let textView else { return }
+            let width = textView.bounds.width
+            guard width > 1 else {
+                scheduleRecalculate()
+                return
+            }
+            lastRecalcWidth = width
+            let font = textView.font ?? UIFont.systemFont(ofSize: parent.fontSize)
+            let maxHeight = ceil(font.lineHeight * CGFloat(parent.maxLines))
+            let minHeight = ceil(font.lineHeight)
+
+            let wasScrollEnabled = textView.isScrollEnabled
+            let savedOffset = textView.contentOffset
+            textView.isScrollEnabled = false
+            let fitting = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            let clamped = min(max(ceil(fitting), minHeight), maxHeight)
+            let needsScroll = fitting > maxHeight + 0.5
+            textView.isScrollEnabled = needsScroll
+
+            if needsScroll, wasScrollEnabled {
+                textView.contentOffset = savedOffset
+            }
+
+            if abs(clamped - parent.contentHeight) > 0.5 {
+                let next = clamped
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.contentHeight = next
+                }
+            }
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !parent.isFocused.wrappedValue {
+                parent.isFocused.wrappedValue = true
+            }
+            applyPendingSelection()
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.isFocused.wrappedValue {
+                parent.isFocused.wrappedValue = false
+            }
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            if !applyingExternalText, textView.text != parent.text {
+                parent.text = textView.text
+            }
+            recalculate()
+            if textView.isScrollEnabled {
+                textView.scrollRangeToVisible(textView.selectedRange)
+            }
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard textView.isFirstResponder else { return }
+            parent.proxy.lastSelection = textView.selectedRange
+        }
+    }
+}
+
+private final class AutoSizingTextView: UITextView {
+    var onWidthChange: (() -> Void)?
+    private var lastLayoutWidth: CGFloat = 0
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard abs(bounds.width - lastLayoutWidth) > 0.5 else { return }
+        lastLayoutWidth = bounds.width
+        onWidthChange?()
     }
 }
 
 private struct AttachmentThumbnailView: View {
     let att: PendingAttachment
+    let size: CGFloat
     @State private var image: UIImage?
+
+    init(att: PendingAttachment, size: CGFloat = 44) {
+        self.att = att
+        self.size = size
+    }
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: UUSAYRadius.md, style: .continuous)
+            RoundedRectangle(cornerRadius: UUSAYRadius.sm, style: .continuous)
                 .fill(Color(uiColor: .secondarySystemFill))
             if let image {
                 Image(uiImage: image)
@@ -1214,12 +1092,12 @@ private struct AttachmentThumbnailView: View {
                     .scaledToFill()
             } else {
                 Image(systemName: "photo")
-                    .font(.system(size: 18))
+                    .font(.system(size: 16))
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(width: UUSAYSize.tile, height: UUSAYSize.tile)
-        .clipShape(RoundedRectangle(cornerRadius: UUSAYRadius.md, style: .continuous))
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: UUSAYRadius.sm, style: .continuous))
         .task(id: att.id) {
             guard att.isImage, image == nil else { return }
             let raw = att.data
@@ -1230,148 +1108,5 @@ private struct AttachmentThumbnailView: View {
                 image = decoded
             }
         }
-    }
-}
-
-private struct HostFileQuickAttachSheet: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.dismiss) private var dismiss
-    let onPick: (String) -> Void
-
-    @State private var currentPath = "/root"
-    @State private var entries: [FsEntry] = []
-    @State private var loading = true
-    @State private var errorMessage: String?
-    @State private var loadGeneration = 0
-
-    var body: some View {
-        NavigationStack {
-            UUSAYUnifiedPage(title: (currentPath as NSString).lastPathComponent.isEmpty ? "/" : (currentPath as NSString).lastPathComponent, leadingMode: .close) {
-                UUSAYCardGroup {
-                    if currentPath != "/" {
-                        Button {
-                            let parent = (currentPath as NSString).deletingLastPathComponent
-                            Task { await load(parent.isEmpty ? "/" : parent) }
-                        } label: {
-                            UUSAYRowContent(icon: "arrow.up.left", title: "返回上级")
-                        }
-                        .buttonStyle(.plain)
-                        if loading || errorMessage != nil || !entries.isEmpty {
-                            UUSAYCardDivider(leadingInset: 52)
-                        }
-                    }
-
-                    if loading {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 24)
-                    } else if let errorMessage {
-                        VStack(spacing: 10) {
-                            Label("读取目录失败", systemImage: "exclamationmark.triangle")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.orange)
-                            Text(errorMessage)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                            Button("重试") {
-                                Task { await load(currentPath) }
-                            }
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 36)
-                            .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 20)
-                    } else if entries.isEmpty {
-                        VStack(spacing: 8) {
-                            Image(systemName: "folder")
-                                .font(.system(size: 24))
-                                .foregroundStyle(.secondary)
-                            Text("这个目录是空的")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 24)
-                    } else {
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { idx, ent in
-                            Button {
-                                if ent.isDir {
-                                    Task { await load(ent.path) }
-                                } else {
-                                    onPick(ent.path)
-                                    dismiss()
-                                }
-                            } label: {
-                                UUSAYRowContent(
-                                    icon: ent.isDir ? "folder" : "doc.text",
-                                    title: ent.name,
-                                    value: ent.isDir ? nil : ByteFormatter.format(ent.size),
-                                    showsChevron: ent.isDir
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            if idx < entries.count - 1 {
-                                UUSAYCardDivider(leadingInset: 52)
-                            }
-                        }
-                    }
-                }
-            }
-            .task { await load(currentPath) }
-        }
-    }
-
-    private func load(_ path: String) async {
-        guard let api = store.api else {
-            loading = false
-            errorMessage = "尚未连接主机"
-            return
-        }
-        loadGeneration &+= 1
-        let gen = loadGeneration
-        loading = true
-        errorMessage = nil
-        defer { if gen == loadGeneration { loading = false } }
-        do {
-            let resp = try await api.listFiles(path: path)
-            guard gen == loadGeneration else { return }
-            currentPath = resp.path
-            entries = resp.entries.sorted { a, b in
-                if a.isDir != b.isDir { return a.isDir }
-                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
-            }
-        } catch {
-            guard gen == loadGeneration else { return }
-            errorMessage = error.localizedDescription
-            entries = []
-        }
-    }
-}
-
-// MARK: - Animatable two-axis shell progress
-
-/// Interpolates the shell's horizontal expansion and tray reveal as one pair.
-/// Body is re-evaluated each frame with intermediate progress values, so every
-/// geometric dependency inside the island stays locked to the same animation
-/// clock instead of SwiftUI animating individual leaf frames independently.
-private struct ComposerShell<Content: View>: View, Animatable {
-    var expandedProgress: CGFloat
-    var trayProgress: CGFloat
-    let content: (_ expanded: CGFloat, _ tray: CGFloat) -> Content
-
-    nonisolated var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(expandedProgress, trayProgress) }
-        set {
-            expandedProgress = newValue.first
-            trayProgress = newValue.second
-        }
-    }
-
-    var body: some View {
-        content(expandedProgress, trayProgress)
     }
 }

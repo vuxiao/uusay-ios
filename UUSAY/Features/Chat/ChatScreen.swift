@@ -18,7 +18,6 @@ public struct ChatScreen: View {
     @Environment(\.colorScheme) private var scheme
 
     @FocusState private var isInputFocused: Bool
-    @State private var isPlusExpanded = false
     @State private var keyboard = KeyboardObserver()
     @State private var scrollModel = ChatScrollModel()
     @State private var showSessionFilesSheet = false
@@ -157,11 +156,6 @@ public struct ChatScreen: View {
         .onChange(of: chat.sessionId) { _, _ in
             scrollModel.scrollPosition = ScrollPosition(edge: .bottom)
             scrollModel.bottomDistance = 0
-            if isPlusExpanded {
-                withAnimation(UUSAYMotion.standard) {
-                    isPlusExpanded = false
-                }
-            }
         }
     }
 
@@ -182,7 +176,7 @@ public struct ChatScreen: View {
     }
 
     private var bottomChrome: some View {
-        ComposerIslandView(isInputFocused: $isInputFocused, isPlusExpanded: $isPlusExpanded)
+        ComposerIslandView(isInputFocused: $isInputFocused)
             .padding(.top, UUSAYSpacing.xs)
             .padding(.bottom, keyboardLift)
             .onGeometryChange(for: CGRect.self) { geo in
@@ -200,11 +194,6 @@ public struct ChatScreen: View {
         return HStack(spacing: UUSAYSpacing.xs) {
                 // Left: Sidebar Orb (=) with subtle status dot
                 Button {
-                    if isPlusExpanded {
-                        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                            isPlusExpanded = false
-                        }
-                    }
                     isInputFocused = false
                     HapticsEngine.sidebar(store.prefs)
                     withAnimation(UUSAYMotion.reveal) {
@@ -264,12 +253,6 @@ public struct ChatScreen: View {
                         Toggle(isOn: $chat.foldFinishedTurns) {
                             Label("完成后自动折叠", systemImage: "arrow.down.right.and.arrow.up.left")
                         }
-                        Toggle(isOn: Binding(
-                            get: { store.prefs.teamCollaborationEnabled },
-                            set: { store.prefs.teamCollaborationEnabled = $0 }
-                        )) {
-                            Label("多代理协作", systemImage: "person.2")
-                        }
                     }
 
                     if !chat.sessionGrants.isEmpty {
@@ -315,11 +298,6 @@ public struct ChatScreen: View {
                 HStack(spacing: 0) {
                     Button {
                         isInputFocused = false
-                        if isPlusExpanded {
-                            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                                isPlusExpanded = false
-                            }
-                        }
                         store.startNewChat()
                     } label: {
                         Image(systemName: "square.and.pencil")

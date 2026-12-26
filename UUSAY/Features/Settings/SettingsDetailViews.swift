@@ -293,19 +293,6 @@ public struct VoiceSettingsView: View {
                 .padding(.horizontal, UUSAYSpacing.md)
                 .frame(minHeight: UUSAYSpacing.hud)
 
-                UUSAYCardDivider()
-
-                Toggle(isOn: $prefs.voiceAutoSend) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("说完自动发送").font(.body)
-                        Text("关闭时将识别文字填入输入框方便检查修改")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .tint(prefs.accentTheme.color)
-                .padding(.horizontal, UUSAYSpacing.md)
-                .padding(.vertical, UUSAYSpacing.sm)
             }
         }
     }
