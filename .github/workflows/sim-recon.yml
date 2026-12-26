@@ -1,0 +1,16 @@
+name: Sim Recon
+
+on:
+  workflow_dispatch:
+
+jobs:
+  recon:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - name: Inspect simulator capabilities
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devices available | head -60
+          xcrun simctl list devicetypes | grep -i iPhone | tail -20
