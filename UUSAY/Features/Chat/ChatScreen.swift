@@ -160,9 +160,22 @@ public struct ChatScreen: View {
         .background(WindowTopInsetProbe { top in
             windowTopInset = max(windowTopInset, top)
         })
-        .onChange(of: chat.sessionId) { _, _ in
+        .onChange(of: chat.sessionId) { _, newId in
             scrollModel.scrollPosition = ScrollPosition(edge: .bottom)
             scrollModel.bottomDistance = 0
+            // With one persistent ScrollView + LazyVStack, swapping two sessions
+            // with equal message counts can keep the old offset (or clamp to top)
+            // because `messages.count` does not change. Re-assert bottom after the
+            // new ForEach content has committed to layout.
+            Task { @MainActor in
+                await Task.yield()
+                scrollModel.scrollPosition.scrollTo(edge: .bottom)
+                scrollModel.bottomDistance = 0
+                try? await Task.sleep(for: .milliseconds(120))
+                guard chat.sessionId == newId else { return }
+                scrollModel.scrollPosition.scrollTo(edge: .bottom)
+                scrollModel.bottomDistance = 0
+            }
         }
     }
 
