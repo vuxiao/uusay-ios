@@ -346,6 +346,20 @@ final class ComposerAnimationTests: XCTestCase {
             "first message must start below the top bar when scrolled to top (message=\(firstMessage.frame.minY), bar=\(topBar.frame.maxY))"
         )
         attachScreenshot("demo-top-not-covered")
+
+        // Now scroll all the way back down by hand: the tail must be reachable
+        // again and sit fully above the composer instead of getting stuck short.
+        for _ in 0..<20 {
+            if secondTail.exists, secondTail.frame.maxY <= app.frame.height * 0.86 { break }
+            scroll.swipeUp()
+        }
+        XCTAssertTrue(secondTail.waitForExistence(timeout: 3), "tail should be reachable after scrolling back down")
+        XCTAssertLessThanOrEqual(
+            secondTail.frame.maxY,
+            app.frame.height - 70,
+            "last message must sit above the composer, not underneath it"
+        )
+        attachScreenshot("demo-scrolled-back-to-bottom")
     }
 
     func testEmptyHeroHidesOnTypingAndCanvasTapDismissesKeyboard() throws {
@@ -369,7 +383,7 @@ final class ComposerAnimationTests: XCTestCase {
         XCTAssertFalse(hero.exists, "hero must remain hidden while the draft still has text")
     }
 
-    func testComposerIdleCompactThenFocusGrowsWithoutWidening() throws {
+    func testComposerIdleCompactThenFocusExpands() throws {
         let app = launchApp()
         let input = inputField(in: app)
         let plus = plusButton(in: app)
@@ -378,6 +392,7 @@ final class ComposerAnimationTests: XCTestCase {
         let idlePlusMinX = plus.frame.minX
         let idleInputWidth = input.frame.width
         XCTAssertLessThanOrEqual(idlePlusHeight, 40, "idle composer should be the shorter compact pill")
+        XCTAssertGreaterThanOrEqual(idlePlusMinX, 44, "idle composer must be a short centered capsule, not a full-width bar")
         attachScreenshot("composer-idle-compact")
 
         input.tap()
@@ -385,9 +400,9 @@ final class ComposerAnimationTests: XCTestCase {
         sleep(1)
         let focusedPlusHeight = plus.frame.height
         XCTAssertGreaterThanOrEqual(focusedPlusHeight, idlePlusHeight + 4, "focusing should visibly grow the composer taller")
-        XCTAssertLessThanOrEqual(abs(plus.frame.minX - idlePlusMinX), 1.5, "composer should grow upward in place, not sideways")
-        XCTAssertLessThanOrEqual(abs(input.frame.width - idleInputWidth), 14, "text field should not become noticeably wider on focus")
-        attachScreenshot("composer-focused-tall")
+        XCTAssertLessThanOrEqual(plus.frame.minX, idlePlusMinX - 28, "focusing should stretch the compact capsule out toward full width")
+        XCTAssertGreaterThanOrEqual(input.frame.width, idleInputWidth + 40, "text field should become much wider once focused")
+        attachScreenshot("composer-focused-wide")
     }
 
     func testVoiceKeepsKeyboardState() throws {

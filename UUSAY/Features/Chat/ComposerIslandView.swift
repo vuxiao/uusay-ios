@@ -20,6 +20,7 @@ public struct ComposerIslandView: View {
     @Binding var isInputFocused: Bool
     @Binding var showPlusMenu: Bool
     @Binding var plusChoice: PlusMenuChoice?
+    var onShellFrameChange: (CGRect) -> Void = { _ in }
 
     @State private var showCamera = false
     @State private var showPhotosSheet = false
@@ -42,28 +43,33 @@ public struct ComposerIslandView: View {
     public init(
         isInputFocused: Binding<Bool>,
         showPlusMenu: Binding<Bool>,
-        plusChoice: Binding<PlusMenuChoice?>
+        plusChoice: Binding<PlusMenuChoice?>,
+        onShellFrameChange: @escaping (CGRect) -> Void = { _ in }
     ) {
         self._isInputFocused = isInputFocused
         self._showPlusMenu = showPlusMenu
         self._plusChoice = plusChoice
+        self.onShellFrameChange = onShellFrameChange
     }
 
     private static var contentSpring: Animation { .snappy(duration: 0.24, extraBounce: 0) }
     private static var heightSpring: Animation { .snappy(duration: 0.22, extraBounce: 0) }
     private static var morphSpring: Animation { .spring(response: 0.36, dampingFraction: 0.86) }
     private static let shellRadius: CGFloat = UUSAYRadius.xl
-    // Idle is a short, compact pill; focusing grows the SAME width upward
-    // into a taller island (never wider) so the morph reads as height, not girth.
+    // Idle is a genuinely SHORT pill: narrower than the screen (52pt side insets)
+    // and 38pt tall. Focusing / typing / attaching stretches the SAME capsule out
+    // to the full-width 56pt island — width grows out of the compact default, so
+    // it no longer reads as a long bar at rest.
     private static let collapsedSingleLineHeight: CGFloat = 38
     private static let singleLineHeight: CGFloat = 56
     private static let collapsedControl: CGFloat = 38
+    private static let collapsedHorizontalInset: CGFloat = 52
     private static let textVerticalPadding: CGFloat = 18
     private static let collapsedTextVerticalPadding: CGFloat = 9.5
     private static let maxInputLines: Int = 4
 
-    /// Idle composer tucks in slightly; tapping / typing / attaching grows the same
-    /// shell into the full 52pt bar while it rises with the keyboard.
+    /// Idle composer is a compact centered capsule; tapping / typing / attaching
+    /// stretches it wider and taller while it rises with the keyboard.
     private var isExpanded: Bool {
         isInputFocused
             || !store.chat.inputText.isEmpty
@@ -74,6 +80,10 @@ public struct ComposerIslandView: View {
 
     private var currentSingleLineHeight: CGFloat {
         isExpanded ? Self.singleLineHeight : Self.collapsedSingleLineHeight
+    }
+
+    private var horizontalInset: CGFloat {
+        isExpanded ? UUSAYSpacing.sm : Self.collapsedHorizontalInset
     }
 
     private var rowVerticalPadding: CGFloat {
@@ -138,9 +148,17 @@ public struct ComposerIslandView: View {
 
     public var body: some View {
         islandBody
-            // Same horizontal footprint in both states; only the height grows
-            // when focused, while the keyboard lift carries it upward in sync.
-            .padding(.horizontal, UUSAYSpacing.sm)
+            // Measure the actual capsule (inside the outer padding) so overlays
+            // such as the + menu can align to its real leading arc in both the
+            // compact idle state and the expanded focused state.
+            .onGeometryChange(for: CGRect.self) { geo in
+                geo.frame(in: .global)
+            } action: { frame in
+                onShellFrameChange(frame)
+            }
+            // Idle: short centered capsule (52pt side margins). Focused/typing:
+            // stretches out to the full-width island with 12pt margins.
+            .padding(.horizontal, horizontalInset)
             .animation(Self.contentSpring, value: store.chat.attachments.count)
             .animation(Self.contentSpring, value: isVoiceSessionActive)
             .animation(Self.heightSpring, value: textViewHeight)

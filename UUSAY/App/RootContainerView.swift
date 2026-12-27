@@ -158,14 +158,36 @@ public struct RootContainerView: View {
                 let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
                 let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
 
-                // Mask only the four corner wedges outside the pushed card with
-                // the exact canvas colour. The old ultraThinMaterial + hairline
-                // left a visible white/grey seam along the rounded corners.
-                DrawerCornerBiteShape(radius: radius)
-                    .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
-                    .opacity(progress)
+                // Cover the square workspace corners with the canvas colour AND
+                // replay the card's soft shadow inside those corner wedges. A flat
+                // white bite erased the shadow too, so the card still read as a
+                // square white block; repainting the rounded-rect shadow clipped to
+                // the bite makes the corner genuinely look rounded.
+                let bite = DrawerCornerBiteShape(radius: radius)
+                ZStack {
+                    bite
+                        .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
+
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(UUSAYTheme.surfaceBackground(scheme))
+                        .shadow(
+                            color: .black.opacity((scheme == .dark ? 0.55 : 0.19) * progress),
+                            radius: 28,
+                            x: -12,
+                            y: 0
+                        )
+                        .shadow(
+                            color: .black.opacity((scheme == .dark ? 0.32 : 0.075) * progress),
+                            radius: 56,
+                            x: -6,
+                            y: 0
+                        )
+                }
                 .frame(width: fullGeo.size.width, height: fullGeo.size.height)
+                .compositingGroup()
+                .clipShape(bite)
                 .offset(x: progress * sidebarWidth)
+                .opacity(progress)
             }
             .ignoresSafeArea(.container, edges: .all)
             .allowsHitTesting(false)

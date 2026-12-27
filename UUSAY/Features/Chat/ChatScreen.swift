@@ -11,6 +11,24 @@ final class ChatScrollModel {
     var scrollPosition = ScrollPosition(edge: .bottom)
     var bottomDistance: CGFloat = 0
     var composerGlobalFrame: CGRect = .zero
+    /// Explicit bottom-anchor jump supplied by the live ScrollViewReader. Edge
+    /// scrolling alone can no-op when LazyVStack content is still settling (or
+    /// right after an equal-length session swap), leaving the thread stranded a
+    /// few points above the composer; the anchor always resolves to true bottom.
+    @ObservationIgnored var scrollToBottomHandler: (() -> Void)?
+
+    func jumpToBottom(animated: Bool) {
+        let work = {
+            self.scrollPosition.scrollTo(edge: .bottom)
+            self.scrollToBottomHandler?()
+            self.bottomDistance = 0
+        }
+        if animated {
+            withAnimation(UUSAYMotion.standard) { work() }
+        } else {
+            work()
+        }
+    }
 }
 
 public struct ChatScreen: View {
@@ -169,12 +187,10 @@ public struct ChatScreen: View {
             // new ForEach content has committed to layout.
             Task { @MainActor in
                 await Task.yield()
-                scrollModel.scrollPosition.scrollTo(edge: .bottom)
-                scrollModel.bottomDistance = 0
+                scrollModel.jumpToBottom(animated: false)
                 try? await Task.sleep(for: .milliseconds(120))
                 guard chat.sessionId == newId else { return }
-                scrollModel.scrollPosition.scrollTo(edge: .bottom)
-                scrollModel.bottomDistance = 0
+                scrollModel.jumpToBottom(animated: false)
             }
         }
     }
@@ -231,10 +247,10 @@ public struct ChatScreen: View {
                 let frame = scrollModel.composerGlobalFrame
                 let panelWidth = PlusAttachmentMenuView.width
                 let panelHeight = PlusAttachmentMenuView.height
-                // Must mirror ComposerIslandView's outer horizontal padding so the
-                // menu's bottom-left corner shares the exact arc of the glass shell.
-                let islandInset: CGFloat = UUSAYSpacing.sm
-                let leading = min(max(frame.minX + islandInset, 12), geo.size.width - panelWidth - 12)
+                // The measured frame is now the capsule itself (inside its outer
+                // margin), so the menu's bottom-left corner shares the exact arc
+                // of the glass shell in both compact idle and expanded states.
+                let leading = min(max(frame.minX, 12), geo.size.width - panelWidth - 12)
                 // The island frame is measured on ComposerIslandView itself (before
                 // keyboard padding), so maxY is the bottom edge of the glass shell.
                 // Aligning the panel bottom there makes the menu appear to grow out
@@ -281,13 +297,11 @@ public struct ChatScreen: View {
         ComposerIslandView(
             isInputFocused: $isInputFocused,
             showPlusMenu: $showPlusMenu,
-            plusChoice: $plusMenuChoice
-        )
-            .onGeometryChange(for: CGRect.self) { geo in
-                geo.frame(in: .global)
-            } action: { frame in
+            plusChoice: $plusMenuChoice,
+            onShellFrameChange: { frame in
                 scrollModel.composerGlobalFrame = frame
             }
+        )
             .padding(.top, UUSAYSpacing.xs)
             .padding(.bottom, keyboardLift)
             // No second spring here: KeyboardObserver already drives height with
@@ -572,110 +586,141 @@ private struct ChatMessageArea<Placeholder: View>: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.90, anchor: .center)))
                 }
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: UUSAYSpacing.lg) {
-                        ForEach(chat.messages) { msg in
-                            MessageRowView(
-                                message: msg,
-                                onToggleWork: {
-                                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                                        store.chat.toggleWorkExpanded(messageId: msg.id)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: UUSAYSpacing.lg) {
+                            ForEach(chat.messages) { msg in
+                                MessageRowView(
+                                    message: msg,
+                                    onToggleWork: {
+                                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                                            store.chat.toggleWorkExpanded(messageId: msg.id)
+                                        }
+                                    },
+                                    onEditUserMessage: {
+                                        HapticsEngine.button(store.prefs, style: .light)
+                                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                            store.chat.beginEditing(messageId: msg.id)
+                                        }
+                                        onFocusInput()
+                                    },
+                                    onQuoteText: { selected in
+                                        HapticsEngine.button(store.prefs, style: .light)
+                                        let quoteBlock = selected
+                                            .components(separatedBy: "\n")
+                                            .prefix(6)
+                                            .map { "> \($0)" }
+                                            .joined(separator: "\n")
+                                        let cur = store.chat.inputText
+                                        store.chat.inputText = cur.isEmpty ? "\(quoteBlock)\n\n" : "\(cur)\n\(quoteBlock)\n\n"
+                                        onFocusInput()
+                                    },
+                                    onFork: {
+                                        Task { await store.chat.forkAt(messageId: msg.id, store: store) }
+                                    },
+                                    onRetry: {
+                                        Task { await store.chat.retryTurn(messageId: msg.id, store: store) }
                                     }
-                                },
-                                onEditUserMessage: {
-                                    HapticsEngine.button(store.prefs, style: .light)
-                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                                        store.chat.beginEditing(messageId: msg.id)
-                                    }
-                                    onFocusInput()
-                                },
-                                onQuoteText: { selected in
-                                    HapticsEngine.button(store.prefs, style: .light)
-                                    let quoteBlock = selected
-                                        .components(separatedBy: "\n")
-                                        .prefix(6)
-                                        .map { "> \($0)" }
-                                        .joined(separator: "\n")
-                                    let cur = store.chat.inputText
-                                    store.chat.inputText = cur.isEmpty ? "\(quoteBlock)\n\n" : "\(cur)\n\(quoteBlock)\n\n"
-                                    onFocusInput()
-                                },
-                                onFork: {
-                                    Task { await store.chat.forkAt(messageId: msg.id, store: store) }
-                                },
-                                onRetry: {
-                                    Task { await store.chat.retryTurn(messageId: msg.id, store: store) }
-                                }
-                            )
-                            .equatable()
+                                )
+                                .equatable()
+                            }
+                        }
+                        .padding(.horizontal, UUSAYTheme.screenSideMargin)
+                        .padding(.top, UUSAYSpacing.sm)
+                        .padding(.bottom, UUSAYSpacing.xs)
+
+                        // Hard landing target for every programmatic scroll. An
+                        // explicit id resolves after layout instead of depending on
+                        // edge-scroll state that can momentarily lose the tail.
+                        Color.clear
+                            .frame(height: 1)
+                            .id(Self.bottomAnchorID)
+                    }
+                    // Keep ONE ScrollView across session switches. Rebuilding it with
+                    // `.id(sessionId)` inside the sidebar-close transform deadlocked
+                    // SwiftUI's layout pass on the second switch; content identity is
+                    // already handled by the message ids + sessionId task below.
+                    // Scroll content runs under the pinned glass bar (for the native
+                    // soft edge blur) while the first row starts below its real
+                    // bottom edge — 52pt only cleared the status bar, so the first
+                    // message was clipped by the model capsule.
+                    .contentMargins(.top, topContentInset, for: .scrollContent)
+                    // A real 12pt breathing strip below the last bubble in addition
+                    // to the bottom safe-area bar, so the tail never sits tucked
+                    // under the glass composer at rest.
+                    .contentMargins(.bottom, UUSAYSpacing.sm, for: .scrollContent)
+                    .ignoresSafeArea(.container, edges: .top)
+                    .defaultScrollAnchor(.bottom)
+                    // Native bottom-edge tracking: while the position stays at the
+                    // bottom edge, content growth (streaming tokens, keyboard or
+                    // composer height changes) is followed by SwiftUI itself with no
+                    // per-frame scrollTo fights. The moment the user drags away,
+                    // SwiftUI updates the position to a point and auto-follow stops.
+                    .scrollPosition($scroll.scrollPosition)
+                    .scrollIndicators(.automatic)
+                    .scrollDismissesKeyboard(.interactively)
+                    .simultaneousGesture(
+                        TapGesture().onEnded {
+                            onBackgroundTap()
+                        }
+                    )
+                    .scrollEdgeEffectStyle(.soft, for: .all)
+                    .onScrollGeometryChange(for: CGFloat.self) { geo in
+                        // `visibleRect` is expressed in content coordinates and already
+                        // accounts for content insets; distance 0 means true bottom.
+                        max(0, geo.contentSize.height - geo.visibleRect.maxY)
+                    } action: { _, distance in
+                        model.bottomDistance = distance
+                    }
+                    .onScrollPhaseChange { _, phase in
+                        guard phase == .idle, !chat.messages.isEmpty else { return }
+                        // If a manual scroll settles at the tail, re-arm bottom-edge
+                        // tracking and land exactly on the anchor. Threshold is 16pt
+                        // so bounce/safe-area residue doesn't leave the thread a few
+                        // points above the last line.
+                        if model.bottomDistance <= 16 {
+                            model.jumpToBottom(animated: true)
                         }
                     }
-                    .padding(.horizontal, UUSAYTheme.screenSideMargin)
-                    .padding(.top, UUSAYSpacing.sm)
-                    .padding(.bottom, UUSAYSpacing.xs)
-                }
-                // Keep ONE ScrollView across session switches. Rebuilding it with
-                // `.id(sessionId)` inside the sidebar-close transform deadlocked
-                // SwiftUI's layout pass on the second switch; content identity is
-                // already handled by the message ids + sessionId onChange below.
-                // Scroll content runs under the pinned glass bar (for the native
-                // soft edge blur) while the first row starts below its real
-                // bottom edge — 52pt only cleared the status bar, so the first
-                // message was clipped by the model capsule.
-                .contentMargins(.top, topContentInset, for: .scrollContent)
-                .ignoresSafeArea(.container, edges: .top)
-                .defaultScrollAnchor(.bottom)
-                // Native bottom-edge tracking: while the position stays at the
-                // bottom edge, content growth (streaming tokens, keyboard or
-                // composer height changes) is followed by SwiftUI itself with no
-                // per-frame scrollTo fights. The moment the user drags away,
-                // SwiftUI updates the position to a point and auto-follow stops.
-                .scrollPosition($scroll.scrollPosition)
-                .scrollIndicators(.automatic)
-                .scrollDismissesKeyboard(.interactively)
-                .simultaneousGesture(
-                    TapGesture().onEnded {
-                        onBackgroundTap()
+                    .onChange(of: chat.messages.count) { oldCount, newCount in
+                        if newCount > oldCount {
+                            pinToBottom(proxy: proxy, animated: false)
+                        }
                     }
-                )
-                .scrollEdgeEffectStyle(.soft, for: .all)
-                .onScrollGeometryChange(for: CGFloat.self) { geo in
-                    // `visibleRect` is expressed in content coordinates and already
-                    // accounts for content insets; distance 0 means true bottom.
-                    max(0, geo.contentSize.height - geo.visibleRect.maxY)
-                } action: { _, distance in
-                    model.bottomDistance = distance
-                }
-                .onScrollPhaseChange { _, phase in
-                    guard phase == .idle, !chat.messages.isEmpty else { return }
-                    // If a manual scroll settles at the tail, re-arm the native
-                    // bottom-edge tracking so later streaming follows again.
-                    if model.bottomDistance <= 8 {
-                        model.scrollPosition.scrollTo(edge: .bottom)
+                    .task(id: chat.sessionId) {
+                        // Let the swapped ForEach commit, then drive BOTH the edge
+                        // position and the explicit bottom anchor. The second pass
+                        // covers delayed LazyVStack height after the drawer closes.
+                        await Task.yield()
+                        pinToBottom(proxy: proxy, animated: false)
+                        try? await Task.sleep(for: .milliseconds(120))
+                        guard !Task.isCancelled else { return }
+                        pinToBottom(proxy: proxy, animated: false)
                     }
-                }
-                .onChange(of: chat.messages.count) { oldCount, newCount in
-                    if newCount > oldCount {
-                        pinToBottom(animated: false)
+                    .onAppear {
+                        pinToBottom(proxy: proxy, animated: false)
                     }
-                }
-                .onAppear {
-                    pinToBottom(animated: false)
                 }
             }
         }
         .animation(.smooth(duration: 0.28), value: chat.inputText.isEmpty)
     }
 
-    private func pinToBottom(animated: Bool) {
-        if animated {
-            withAnimation(UUSAYMotion.standard) {
-                model.scrollPosition.scrollTo(edge: .bottom)
-                model.bottomDistance = 0
-            }
-        } else {
+    private static let bottomAnchorID = "uusay.chat.bottom.anchor"
+
+    private func pinToBottom(proxy: ScrollViewProxy, animated: Bool) {
+        model.scrollToBottomHandler = {
+            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+        }
+        let work = {
+            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
             model.scrollPosition.scrollTo(edge: .bottom)
             model.bottomDistance = 0
+        }
+        if animated {
+            withAnimation(UUSAYMotion.standard) { work() }
+        } else {
+            work()
         }
     }
 
@@ -704,10 +749,7 @@ private struct ChatScrollOrbLayer: View {
             if show {
                 Button {
                     HapticsEngine.button(store.prefs, style: .light)
-                    withAnimation(UUSAYMotion.standard) {
-                        model.scrollPosition.scrollTo(edge: .bottom)
-                        model.bottomDistance = 0
-                    }
+                    model.jumpToBottom(animated: true)
                 } label: {
                     Image(systemName: "arrow.down")
                         .font(.system(size: UUSAYSize.icon16, weight: .semibold))
