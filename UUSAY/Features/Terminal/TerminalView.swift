@@ -260,7 +260,9 @@ public struct TerminalView: View {
         let demoStream = false
         #endif
         guard let api = store.api else {
+            #if DEBUG
             if demoStream { await runDemoStream(cmd) }
+            #endif
             return
         }
 
@@ -299,7 +301,8 @@ public struct TerminalView: View {
         var finalDuration: UInt64?
 
         do {
-            for try await event in api.streamTerminal(command: cmd, cwd: store.terminalCwd) {
+            let events = await api.streamTerminal(command: cmd, cwd: store.terminalCwd)
+            for try await event in events {
                 switch event {
                 case .delta(let text):
                     guard !text.isEmpty else { continue }

@@ -451,7 +451,7 @@ public actor APIClient {
                     var req = try makeRequest(
                         method: "POST",
                         path: "/api/terminal/exec",
-                        bodyData: encode(Body(command: command, cwd: cwd, timeout_secs: timeoutSecs))
+                        body: encode(Body(command: command, cwd: cwd, timeout_secs: timeoutSecs))
                     )
                     req.setValue("text/event-stream, application/x-ndjson, text/plain, application/json", forHTTPHeaderField: "Accept")
                     req.timeoutInterval = TimeInterval(timeoutSecs) + 20
