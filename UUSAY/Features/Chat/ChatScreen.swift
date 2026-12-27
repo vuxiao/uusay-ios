@@ -2,6 +2,8 @@ import Combine
 import SwiftUI
 import UIKit
 
+private let chatBottomAnchorID = "uusay.chat.bottom.anchor"
+
 /// Scroll state shared by the message thread and the floating back-to-bottom orb.
 /// Keeping it in a small observable object means token-by-token content updates
 /// never invalidate the composer or the rest of ChatScreen.
@@ -634,7 +636,7 @@ private struct ChatMessageArea<Placeholder: View>: View {
                         // edge-scroll state that can momentarily lose the tail.
                         Color.clear
                             .frame(height: 1)
-                            .id(Self.bottomAnchorID)
+                            .id(chatBottomAnchorID)
                     }
                     // Keep ONE ScrollView across session switches. Rebuilding it with
                     // `.id(sessionId)` inside the sidebar-close transform deadlocked
@@ -710,14 +712,12 @@ private struct ChatMessageArea<Placeholder: View>: View {
         .animation(.smooth(duration: 0.28), value: chat.inputText.isEmpty)
     }
 
-    private static let bottomAnchorID = "uusay.chat.bottom.anchor"
-
     private func pinToBottom(proxy: ScrollViewProxy, animated: Bool) {
         model.scrollToBottomHandler = {
-            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+            proxy.scrollTo(chatBottomAnchorID, anchor: .bottom)
         }
         let work = {
-            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+            proxy.scrollTo(chatBottomAnchorID, anchor: .bottom)
             model.scrollPosition.scrollTo(edge: .bottom)
             model.bottomDistance = 0
         }
