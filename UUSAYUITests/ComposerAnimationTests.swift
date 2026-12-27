@@ -362,6 +362,37 @@ final class ComposerAnimationTests: XCTestCase {
         attachScreenshot("demo-scrolled-back-to-bottom")
     }
 
+    func testRepeatedSessionSwitchStaysResponsive() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest-skip-connect", "-uitest-demo-sessions"]
+        app.launch()
+        let sidebarButton = app.buttons["打开侧边栏"]
+        XCTAssertTrue(sidebarButton.waitForExistence(timeout: 15))
+        let sequence: [(String, String)] = [
+            ("第一条历史对话", "第一条"),
+            ("第二条历史对话", "第二条"),
+            ("第三条历史对话", "第三条"),
+            ("第一条历史对话", "第一条"),
+            ("第二条历史对话", "第二条"),
+            ("第三条历史对话", "第三条"),
+            ("第二条历史对话", "第二条"),
+            ("第一条历史对话", "第一条"),
+            ("第三条历史对话", "第三条"),
+            ("第二条历史对话", "第二条"),
+        ]
+        for (idx, item) in sequence.enumerated() {
+            XCTAssertTrue(sidebarButton.waitForExistence(timeout: 4), "sidebar button missing before switch \(idx)")
+            sidebarButton.tap()
+            let row = app.buttons[item.0]
+            XCTAssertTrue(row.waitForExistence(timeout: 5), "session row missing on switch \(idx)")
+            row.tap()
+            let tail = textView(containing: "这是\(item.1)历史对话的末尾回复。", in: app)
+            XCTAssertTrue(tail.waitForExistence(timeout: 6), "session did not render on switch \(idx) (\(item.0))")
+            XCTAssertTrue(sidebarButton.waitForExistence(timeout: 3), "app unresponsive after switch \(idx)")
+        }
+        attachScreenshot("stress-switch-finished")
+    }
+
     func testEmptyHeroHidesOnTypingAndCanvasTapDismissesKeyboard() throws {
         let app = launchApp()
         let hero = app.staticTexts["今天想做点什么？"]

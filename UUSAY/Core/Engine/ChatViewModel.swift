@@ -247,7 +247,7 @@ public final class ChatViewModel {
             guard gen == state.loadGeneration, !state.isStreaming else { return }
             if let cached {
                 let converted = await Task.detached(priority: .userInitiated) {
-                    Self.convertMessages(cached.detail.messages)
+                    Self.convertMessages(cached.detail.messages, sessionId: id)
                 }.value
                 // The user may have switched again while the disk cache decoded.
                 guard gen == state.loadGeneration, !state.isStreaming else { return }
@@ -266,7 +266,7 @@ public final class ChatViewModel {
             let detail = try await detailTask
             let grants = (try? await grantsTask) ?? []
             let converted = await Task.detached(priority: .userInitiated) {
-                Self.convertMessages(detail.messages)
+                Self.convertMessages(detail.messages, sessionId: id)
             }.value
             guard gen == state.loadGeneration, !state.isStreaming else { return }
             state.grants = grants
@@ -295,7 +295,7 @@ public final class ChatViewModel {
         var built: [DisplayMessage] = []
         for (idx, text) in texts.enumerated() {
             built.append(DisplayMessage(
-                id: "\(id)-\(idx)",
+                id: idx % 2 == 0 ? "u-\(idx)" : "a-\(idx)",
                 role: idx % 2 == 0 ? "user" : "assistant",
                 content: text,
                 rawMessageIndex: idx
@@ -316,7 +316,7 @@ public final class ChatViewModel {
         return Array(fileSet).sorted()
     }
 
-    nonisolated private static func convertMessages(_ raw: [ChatMessageDTO]) -> [DisplayMessage] {
+    nonisolated private static func convertMessages(_ raw: [ChatMessageDTO], sessionId: String) -> [DisplayMessage] {
         var result: [DisplayMessage] = []
         var pendingTools: [WorkStepItem] = []
 
@@ -325,7 +325,7 @@ public final class ChatViewModel {
             case "user":
                 pendingTools.removeAll()
                 result.append(DisplayMessage(
-                    id: "u-\(idx)",
+                    id: "\(sessionId)-u-\(idx)",
                     role: "user",
                     content: msg.content,
                     rawMessageIndex: idx
@@ -358,7 +358,7 @@ public final class ChatViewModel {
                     continue
                 }
                 result.append(DisplayMessage(
-                    id: "a-\(idx)",
+                    id: "\(sessionId)-a-\(idx)",
                     role: "assistant",
                     content: msg.content,
                     workSteps: pendingTools,
@@ -371,7 +371,7 @@ public final class ChatViewModel {
             }
         }
         if !pendingTools.isEmpty {
-            result.append(DisplayMessage(id: "a-tail", role: "assistant", content: "", workSteps: pendingTools))
+            result.append(DisplayMessage(id: "\(sessionId)-a-tail", role: "assistant", content: "", workSteps: pendingTools))
         }
         return result
     }

@@ -10,18 +10,16 @@ private let chatBottomAnchorID = "uusay.chat.bottom.anchor"
 @MainActor
 @Observable
 final class ChatScrollModel {
-    var scrollPosition = ScrollPosition(edge: .bottom)
     var bottomDistance: CGFloat = 0
     var composerGlobalFrame: CGRect = .zero
-    /// Explicit bottom-anchor jump supplied by the live ScrollViewReader. Edge
-    /// scrolling alone can no-op when LazyVStack content is still settling (or
-    /// right after an equal-length session swap), leaving the thread stranded a
-    /// few points above the composer; the anchor always resolves to true bottom.
+    /// Single scroll authority: the live ScrollViewReader owns positioning via
+    /// one explicit bottom anchor. Mixing it with a `ScrollPosition` binding
+    /// caused competing scroll transactions to deadlock after repeated session
+    /// swaps, so edge tracking is intentionally left to `.defaultScrollAnchor`.
     @ObservationIgnored var scrollToBottomHandler: (() -> Void)?
 
     func jumpToBottom(animated: Bool) {
         let work = {
-            self.scrollPosition.scrollTo(edge: .bottom)
             self.scrollToBottomHandler?()
             self.bottomDistance = 0
         }
@@ -181,11 +179,8 @@ public struct ChatScreen: View {
             windowTopInset = max(windowTopInset, top)
         })
         .onChange(of: chat.sessionId) { _, _ in
-            // Reset only the shared scroll state. The actual bottom-anchor scroll
-            // is driven once from ChatMessageArea's ScrollViewReader below; doing it
-            // here as well caused duplicate scrollTo storms during the sidebar
-            // close animation on long conversations.
-            scrollModel.scrollPosition = ScrollPosition(edge: .bottom)
+            // The message area schedules the actual bottom-anchor scroll after
+            // the new session's layout commits; here we only clear stale orb state.
             scrollModel.bottomDistance = 0
         }
     }
@@ -552,6 +547,8 @@ public struct ChatScreen: View {
 
 private struct ChatMessageArea<Placeholder: View>: View {
     @Environment(AppStore.self) private var store
+    @State private var sessionPinTask: Task<Void, Never>?
+    @State private var countPinTask: Task<Void, Never>?
     let chat: ChatViewModel
     let model: ChatScrollModel
     let topContentInset: CGFloat
@@ -560,8 +557,6 @@ private struct ChatMessageArea<Placeholder: View>: View {
     @ViewBuilder let placeholder: () -> Placeholder
 
     var body: some View {
-        @Bindable var scroll = model
-
         ZStack {
             // Always-present blank canvas hit area: with keyboard up (even when
             // the empty-state hero is hidden by typed text) a tap anywhere above
@@ -646,12 +641,10 @@ private struct ChatMessageArea<Placeholder: View>: View {
                     .contentMargins(.bottom, UUSAYSpacing.sm, for: .scrollContent)
                     .ignoresSafeArea(.container, edges: .top)
                     .defaultScrollAnchor(.bottom)
-                    // Native bottom-edge tracking: while the position stays at the
-                    // bottom edge, content growth (streaming tokens, keyboard or
-                    // composer height changes) is followed by SwiftUI itself with no
-                    // per-frame scrollTo fights. The moment the user drags away,
-                    // SwiftUI updates the position to a point and auto-follow stops.
-                    .scrollPosition($scroll.scrollPosition)
+                    // Content growth while at the bottom is followed natively by
+                    // `.defaultScrollAnchor(.bottom)`; all explicit jumps go through
+                    // the ScrollViewReader anchor above. Never attach a competing
+                    // `ScrollPosition` binding here.
                     .scrollIndicators(.automatic)
                     .scrollDismissesKeyboard(.interactively)
                     .simultaneousGesture(
@@ -667,27 +660,48 @@ private struct ChatMessageArea<Placeholder: View>: View {
                     } action: { _, distance in
                         model.bottomDistance = distance
                     }
-                    .onChange(of: chat.messages.count) { oldCount, newCount in
-                        if newCount > oldCount {
+                    .onChange(of: chat.sessionId) { _, newId in
+                        // Never call proxy.scrollTo synchronously inside the session
+                        // swap update: the ForEach is mid-replacement and LazyVStack
+                        // is still measuring, which can wedge SwiftUI's layout pass
+                        // after several rapid switches. Defer every pass until after
+                        // layout settles, and cancel stale passes when switching again.
+                        model.bottomDistance = 0
+                        sessionPinTask?.cancel()
+                        sessionPinTask = Task { @MainActor in
+                            await Task.yield()
+                            guard !Task.isCancelled, chat.sessionId == newId else { return }
+                            pinToBottom(proxy: proxy, animated: false)
+                            try? await Task.sleep(for: .milliseconds(70))
+                            guard !Task.isCancelled, chat.sessionId == newId else { return }
+                            pinToBottom(proxy: proxy, animated: false)
+                            try? await Task.sleep(for: .milliseconds(180))
+                            guard !Task.isCancelled, chat.sessionId == newId else { return }
                             pinToBottom(proxy: proxy, animated: false)
                         }
                     }
-                    .onChange(of: chat.sessionId) { _, newId in
-                        // Drive BOTH the edge position and the explicit bottom
-                        // anchor after the swapped ForEach commits; the second pass
-                        // covers delayed LazyVStack height once the drawer closes.
-                        pinToBottom(proxy: proxy, animated: false)
-                        Task { @MainActor in
+                    .onChange(of: chat.messages.count) { oldCount, newCount in
+                        guard newCount > oldCount else { return }
+                        let sid = chat.sessionId
+                        countPinTask?.cancel()
+                        countPinTask = Task { @MainActor in
                             await Task.yield()
-                            guard chat.sessionId == newId else { return }
-                            pinToBottom(proxy: proxy, animated: false)
-                            try? await Task.sleep(for: .milliseconds(120))
-                            guard chat.sessionId == newId, !Task.isCancelled else { return }
+                            guard !Task.isCancelled, chat.sessionId == sid else { return }
                             pinToBottom(proxy: proxy, animated: false)
                         }
                     }
                     .onAppear {
-                        pinToBottom(proxy: proxy, animated: false)
+                        let sid = chat.sessionId
+                        sessionPinTask?.cancel()
+                        sessionPinTask = Task { @MainActor in
+                            await Task.yield()
+                            guard !Task.isCancelled, chat.sessionId == sid else { return }
+                            pinToBottom(proxy: proxy, animated: false)
+                        }
+                    }
+                    .onDisappear {
+                        sessionPinTask?.cancel()
+                        countPinTask?.cancel()
                     }
                 }
             }
@@ -701,7 +715,6 @@ private struct ChatMessageArea<Placeholder: View>: View {
         }
         let work = {
             proxy.scrollTo(chatBottomAnchorID, anchor: .bottom)
-            model.scrollPosition.scrollTo(edge: .bottom)
             model.bottomDistance = 0
         }
         if animated {
