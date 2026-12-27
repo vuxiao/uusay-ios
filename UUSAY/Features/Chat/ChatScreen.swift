@@ -180,20 +180,13 @@ public struct ChatScreen: View {
         .background(WindowTopInsetProbe { top in
             windowTopInset = max(windowTopInset, top)
         })
-        .onChange(of: chat.sessionId) { _, newId in
+        .onChange(of: chat.sessionId) { _, _ in
+            // Reset only the shared scroll state. The actual bottom-anchor scroll
+            // is driven once from ChatMessageArea's ScrollViewReader below; doing it
+            // here as well caused duplicate scrollTo storms during the sidebar
+            // close animation on long conversations.
             scrollModel.scrollPosition = ScrollPosition(edge: .bottom)
             scrollModel.bottomDistance = 0
-            // With one persistent ScrollView + LazyVStack, swapping two sessions
-            // with equal message counts can keep the old offset (or clamp to top)
-            // because `messages.count` does not change. Re-assert bottom after the
-            // new ForEach content has committed to layout.
-            Task { @MainActor in
-                await Task.yield()
-                scrollModel.jumpToBottom(animated: false)
-                try? await Task.sleep(for: .milliseconds(120))
-                guard chat.sessionId == newId else { return }
-                scrollModel.jumpToBottom(animated: false)
-            }
         }
     }
 
@@ -673,16 +666,6 @@ private struct ChatMessageArea<Placeholder: View>: View {
                         max(0, geo.contentSize.height - geo.visibleRect.maxY)
                     } action: { _, distance in
                         model.bottomDistance = distance
-                    }
-                    .onScrollPhaseChange { _, phase in
-                        guard phase == .idle, !chat.messages.isEmpty else { return }
-                        // If a manual scroll settles at the tail, re-arm bottom-edge
-                        // tracking and land exactly on the anchor. Threshold is 16pt
-                        // so bounce/safe-area residue doesn't leave the thread a few
-                        // points above the last line.
-                        if model.bottomDistance <= 16 {
-                            model.jumpToBottom(animated: true)
-                        }
                     }
                     .onChange(of: chat.messages.count) { oldCount, newCount in
                         if newCount > oldCount {

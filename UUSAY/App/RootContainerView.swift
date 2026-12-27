@@ -185,7 +185,10 @@ public struct RootContainerView: View {
                 }
                 .frame(width: fullGeo.size.width, height: fullGeo.size.height)
                 .compositingGroup()
-                .clipShape(bite)
+                // Even-odd is essential: the default non-zero fill would treat the
+                // inner rounded rect as part of the clip and paint the whole card
+                // with the flat canvas overlay, hiding the workspace peek.
+                .clipShape(bite, style: FillStyle(eoFill: true))
                 .offset(x: progress * sidebarWidth)
                 .opacity(progress)
             }
