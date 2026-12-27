@@ -601,9 +601,10 @@ private struct ChatMessageArea<Placeholder: View>: View {
                     .padding(.top, UUSAYSpacing.sm)
                     .padding(.bottom, UUSAYSpacing.xs)
                 }
-                // A session gets a fresh ScrollView: no stale offset or indicator
-                // snapshot can survive a session switch.
-                .id(chat.sessionId ?? "__draft_chat__")
+                // Keep ONE ScrollView across session switches. Rebuilding it with
+                // `.id(sessionId)` inside the sidebar-close transform deadlocked
+                // SwiftUI's layout pass on the second switch; content identity is
+                // already handled by the message ids + sessionId onChange below.
                 // Scroll content runs under the pinned glass bar (for the native
                 // soft edge blur) while the first row starts below its real
                 // bottom edge — 52pt only cleared the status bar, so the first

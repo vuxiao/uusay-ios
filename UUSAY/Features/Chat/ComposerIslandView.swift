@@ -312,6 +312,7 @@ public struct ComposerIslandView: View {
                     fontSize: effectiveFontSize,
                     maxLines: Self.maxInputLines,
                     isFocused: $isInputFocused,
+                    hiddenFromAccessibility: voiceActive,
                     proxy: textProxy
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -807,6 +808,7 @@ private struct ComposerTextView: UIViewRepresentable {
     let fontSize: CGFloat
     let maxLines: Int
     @Binding var isFocused: Bool
+    let hiddenFromAccessibility: Bool
     let proxy: ComposerTextProxy
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -828,8 +830,10 @@ private struct ComposerTextView: UIViewRepresentable {
         tv.setContentHuggingPriority(.defaultLow, for: .horizontal)
         tv.font = .systemFont(ofSize: fontSize)
         tv.text = text
-        tv.accessibilityIdentifier = "composer.input"
+        tv.accessibilityIdentifier = hiddenFromAccessibility ? nil : "composer.input"
         tv.accessibilityLabel = "输入消息"
+        tv.isAccessibilityElement = !hiddenFromAccessibility
+        tv.accessibilityElementsHidden = hiddenFromAccessibility
         tv.onWidthChange = { [weak coordinator = context.coordinator] in
             coordinator?.scheduleRecalculate()
         }
@@ -848,6 +852,12 @@ private struct ComposerTextView: UIViewRepresentable {
         context.coordinator.textView = uiView
         proxy.textView = uiView
         context.coordinator.applyFontIfNeeded()
+        // UIKit does not reliably inherit SwiftUI's .accessibilityHidden through
+        // a UIViewRepresentable, so hide the raw text view explicitly while the
+        // dotted waveform is occupying the same slot.
+        uiView.isAccessibilityElement = !hiddenFromAccessibility
+        uiView.accessibilityElementsHidden = hiddenFromAccessibility
+        uiView.accessibilityIdentifier = hiddenFromAccessibility ? nil : "composer.input"
         context.coordinator.syncText()
         context.coordinator.applyPendingSelection()
         context.coordinator.syncFocus()
