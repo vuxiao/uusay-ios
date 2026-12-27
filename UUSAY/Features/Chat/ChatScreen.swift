@@ -687,15 +687,19 @@ private struct ChatMessageArea<Placeholder: View>: View {
                             pinToBottom(proxy: proxy, animated: false)
                         }
                     }
-                    .task(id: chat.sessionId) {
-                        // Let the swapped ForEach commit, then drive BOTH the edge
-                        // position and the explicit bottom anchor. The second pass
-                        // covers delayed LazyVStack height after the drawer closes.
-                        await Task.yield()
+                    .onChange(of: chat.sessionId) { _, newId in
+                        // Drive BOTH the edge position and the explicit bottom
+                        // anchor after the swapped ForEach commits; the second pass
+                        // covers delayed LazyVStack height once the drawer closes.
                         pinToBottom(proxy: proxy, animated: false)
-                        try? await Task.sleep(for: .milliseconds(120))
-                        guard !Task.isCancelled else { return }
-                        pinToBottom(proxy: proxy, animated: false)
+                        Task { @MainActor in
+                            await Task.yield()
+                            guard chat.sessionId == newId else { return }
+                            pinToBottom(proxy: proxy, animated: false)
+                            try? await Task.sleep(for: .milliseconds(120))
+                            guard chat.sessionId == newId, !Task.isCancelled else { return }
+                            pinToBottom(proxy: proxy, animated: false)
+                        }
                     }
                     .onAppear {
                         pinToBottom(proxy: proxy, animated: false)
