@@ -37,8 +37,16 @@ public struct RootContainerView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
 
-    @State private var dragOffset: CGFloat = 0
+    @State private var dragOffset: CGFloat = RootContainerView.debugInitialDragOffset
     @State private var isDragging = false
+
+    private static var debugInitialDragOffset: CGFloat {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("-uitest-sidebar-mid") ? -150 : 0
+        #else
+        return 0
+        #endif
+    }
 
     public init() {}
 
@@ -60,16 +68,24 @@ public struct RootContainerView: View {
                 let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
                 let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
 
-                // Sidebar is the deeper layer: it drifts in with a slightly
-                // stronger parallax and settles flat at full progress, while the
-                // workspace card carries a long soft shadow above it.
+                // Sidebar is the deeper card: fully flat when open, and as the
+                // workspace is pulled back over it, it shrinks toward its trailing
+                // edge and gains rounded corners — a lightweight "stacked cards"
+                // illusion with the workspace always riding on top.
+                let recede = 1 - progress
                 CommandSidebarView()
                     .frame(width: sidebarWidth, height: geo.size.height)
-                    .opacity(0.56 + 0.44 * progress)
-                    .offset(x: -sidebarWidth * 0.10 * (1 - progress))
-                    // No tinted overlay here: it was applied inside the safe
-                    // area only, leaving a visible grey seam under the status
-                    // bar. Depth comes from the pushed card's shadow instead.
+                    .clipShape(
+                        RoundedRectangle(cornerRadius: 44 * recede, style: .continuous)
+                    )
+                    .scaleEffect(0.90 + 0.10 * progress, anchor: .trailing)
+                    .offset(x: -sidebarWidth * 0.035 * recede)
+                    .shadow(
+                        color: .black.opacity((scheme == .dark ? 0.45 : 0.12) * recede),
+                        radius: 26,
+                        x: 8,
+                        y: 10
+                    )
                     .allowsHitTesting(progress > 0.15 && !store.isSidebarSearchActive)
                     .accessibilityHidden(progress < 0.99)
             }
@@ -142,17 +158,12 @@ public struct RootContainerView: View {
                 let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
                 let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
 
-                ZStack {
-                    // Frosted, not flat white: the four tiny corner wedges sample
-                    // the content behind them, so scrolled text never shows a white
-                    // rounded-square patch at the top-left of the card.
-                    DrawerCornerBiteShape(radius: radius)
-                        .fill(.ultraThinMaterial, style: FillStyle(eoFill: true))
-                        .opacity(progress)
-
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(UUSAYTheme.hairline(scheme).opacity(progress), lineWidth: 0.75)
-                }
+                // Mask only the four corner wedges outside the pushed card with
+                // the exact canvas colour. The old ultraThinMaterial + hairline
+                // left a visible white/grey seam along the rounded corners.
+                DrawerCornerBiteShape(radius: radius)
+                    .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
+                    .opacity(progress)
                 .frame(width: fullGeo.size.width, height: fullGeo.size.height)
                 .offset(x: progress * sidebarWidth)
             }

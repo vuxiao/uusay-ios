@@ -27,10 +27,31 @@ public enum AppDestination: Hashable, Sendable {
 public struct TerminalEntry: Identifiable, Sendable {
     public let id = UUID()
     public let command: String
-    public let cwd: String
-    public let output: String
-    public let exitOk: Bool
-    public let durationMs: UInt64
+    public var cwd: String
+    public var output: String
+    /// `nil` means the command is still running / streaming.
+    public var exitOk: Bool?
+    public var durationMs: UInt64
+    public let startedAt: Date
+    public var isRunning: Bool
+
+    public init(
+        command: String,
+        cwd: String,
+        output: String = "",
+        exitOk: Bool? = nil,
+        durationMs: UInt64 = 0,
+        startedAt: Date = Date(),
+        isRunning: Bool = false
+    ) {
+        self.command = command
+        self.cwd = cwd
+        self.output = output
+        self.exitOk = exitOk
+        self.durationMs = durationMs
+        self.startedAt = startedAt
+        self.isRunning = isRunning
+    }
 }
 
 public struct ModelOption: Identifiable, Equatable, Sendable {
@@ -113,7 +134,40 @@ public final class AppStore {
             self.showConnectSheet = true
         }
         startNetworkMonitor()
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-uitest-demo-sessions") {
+            seedDemoSessions()
+        }
+        if ProcessInfo.processInfo.arguments.contains("-uitest-sidebar-mid") {
+            isSidebarOpen = true
+        }
+        #endif
     }
+
+    #if DEBUG
+    private func seedDemoSessions() {
+        let now = UInt64(Date().timeIntervalSince1970)
+        sessions = [
+            SessionSummary(id: "demo-1", title: "第一条历史对话", createdAt: now - 300, updatedAt: now - 10, messageCount: 60),
+            SessionSummary(id: "demo-2", title: "第二条历史对话", createdAt: now - 600, updatedAt: now - 20, messageCount: 60),
+            SessionSummary(id: "demo-3", title: "第三条历史对话", createdAt: now - 900, updatedAt: now - 30, messageCount: 60),
+        ]
+    }
+
+    private static func demoMessages(for id: String) -> [String] {
+        var texts: [String] = []
+        let tail = id == "demo-1" ? "第一条" : (id == "demo-2" ? "第二条" : "第三条")
+        for i in 0..<28 {
+            if i % 2 == 0 {
+                texts.append("这是第 \(i / 2 + 1) 轮提问，用来验证切换对话时的滚动和渲染。")
+            } else {
+                texts.append("这是第 \(i / 2 + 1) 轮回复：正文需要保持可读、可选中，并且在最顶部时不被顶栏遮挡。")
+            }
+        }
+        texts.append("这是\(tail)历史对话的末尾回复。")
+        return texts
+    }
+    #endif
 
     public var isConnected: Bool { api != nil && activeNode != nil }
 
@@ -415,6 +469,21 @@ public final class AppStore {
     }
 
     public func openSession(_ summary: SessionSummary) async {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-uitest-demo-sessions") {
+            HapticsEngine.button(prefs, style: .light)
+            stopSpeechHandler?()
+            voice.cancel()
+            activeTab = .chat
+            path = NavigationPath()
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                isSidebarOpen = false
+                isSidebarSearchActive = false
+            }
+            chat.loadDemoSession(id: summary.id, title: summary.title, messages: Self.demoMessages(for: summary.id))
+            return
+        }
+        #endif
         guard let api else { return }
         HapticsEngine.button(prefs, style: .light)
         stopSpeechHandler?()

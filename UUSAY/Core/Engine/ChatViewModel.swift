@@ -212,26 +212,22 @@ public final class ChatViewModel {
         showMemoryUpdates = prefs.defaultShowMemoryUpdates
         isUserScrolledUp = false
 
+        // Swap the visible state FIRST, before touching disk or network. The old
+        // implementation synchronously loaded + converted the disk cache before
+        // assigning activeState; on long conversations that blocked the main
+        // thread during the sidebar transition and felt like a total app freeze.
         let state: ConversationState
+        let isNewState: Bool
         if let existing = sessionStates[id] {
             state = existing
+            isNewState = false
         } else {
             let created = ConversationState(sessionId: id, title: title)
-            if let cached = SessionDiskCache.load(id: id) {
-                let converted = await Task.detached(priority: .userInitiated) {
-                    Self.convertMessages(cached.detail.messages)
-                }.value
-                created.messages = converted
-                created.grants = cached.grants
-                created.files = Self.collectFiles(from: converted)
-                created.title = cached.detail.title.isEmpty ? title : cached.detail.title
-                created.hasLoadedOnce = true
-            }
+            created.isLoadingSession = true
             sessionStates[id] = created
             state = created
+            isNewState = true
         }
-
-        // Swap immediately: cached content or a loading skeleton appears in the same frame.
         activeState = state
         state.loadGeneration &+= 1
         let gen = state.loadGeneration
@@ -243,9 +239,25 @@ public final class ChatViewModel {
             return
         }
 
-        if !state.hasLoadedOnce {
-            state.messages = []
-            state.isLoadingSession = true
+        if isNewState || !state.hasLoadedOnce {
+            if state.messages.isEmpty { state.isLoadingSession = true }
+            let cached = await Task.detached(priority: .userInitiated) { [id] in
+                SessionDiskCache.load(id: id)
+            }.value
+            guard gen == state.loadGeneration, !state.isStreaming else { return }
+            if let cached {
+                let converted = await Task.detached(priority: .userInitiated) {
+                    Self.convertMessages(cached.detail.messages)
+                }.value
+                // The user may have switched again while the disk cache decoded.
+                guard gen == state.loadGeneration, !state.isStreaming else { return }
+                state.messages = converted
+                state.grants = cached.grants
+                state.files = Self.collectFiles(from: converted)
+                state.title = cached.detail.title.isEmpty ? title : cached.detail.title
+                state.hasLoadedOnce = true
+                state.isLoadingSession = false
+            }
         }
 
         do {
@@ -271,6 +283,29 @@ public final class ChatViewModel {
                 state.messages = [DisplayMessage(role: "system", content: "加载对话失败：\(error.localizedDescription)")]
             }
         }
+    }
+
+    /// DEBUG-only fixture used by UI tests to reproduce session-to-session
+    /// switching without a live server. Mirrors the real load path's observable
+    /// state changes (sidebar close -> swap active state -> render rows).
+    public func loadDemoSession(id: String, title: String, messages texts: [String]) {
+        inputText = ""
+        attachments = []
+        let state = ConversationState(sessionId: id, title: title)
+        var built: [DisplayMessage] = []
+        for (idx, text) in texts.enumerated() {
+            built.append(DisplayMessage(
+                id: "\(id)-\(idx)",
+                role: idx % 2 == 0 ? "user" : "assistant",
+                content: text,
+                rawMessageIndex: idx
+            ))
+        }
+        state.messages = built
+        state.hasLoadedOnce = true
+        state.isLoadingSession = false
+        sessionStates[id] = state
+        activeState = state
     }
 
     private static func collectFiles(from messages: [DisplayMessage]) -> [String] {

@@ -32,6 +32,10 @@ final class ComposerAnimationTests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
+    private func textView(containing needle: String, in app: XCUIApplication) -> XCUIElement {
+        app.textViews.matching(NSPredicate(format: "value CONTAINS %@", needle)).firstMatch
+    }
+
     func testPlusMenuWithKeyboardVisible() throws {
         let app = launchApp()
         let input = inputField(in: app)
@@ -298,4 +302,162 @@ final class ComposerAnimationTests: XCTestCase {
         attachScreenshot("sidebar-after-settings")
     }
 
+
+    func testDemoSessionSwitchStaysResponsiveAndTopNotCovered() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest-skip-connect", "-uitest-demo-sessions"]
+        app.launch()
+
+        let sidebarButton = app.buttons["打开侧边栏"]
+        XCTAssertTrue(sidebarButton.waitForExistence(timeout: 15), "chat top bar should exist")
+        sidebarButton.tap()
+
+        let firstSession = app.buttons["第一条历史对话"]
+        XCTAssertTrue(firstSession.waitForExistence(timeout: 5), "first demo session should exist in sidebar")
+        firstSession.tap()
+        let firstTail = textView(containing: "这是第一条历史对话的末尾回复。", in: app)
+        XCTAssertTrue(firstTail.waitForExistence(timeout: 8), "first demo session should render its tail")
+
+        // Switch straight into another long conversation: this is the exact path
+        // that previously froze the whole app during sidebar close + state swap.
+        XCTAssertTrue(sidebarButton.waitForExistence(timeout: 4), "chat should be interactive after first open")
+        sidebarButton.tap()
+        let secondSession = app.buttons["第二条历史对话"]
+        XCTAssertTrue(secondSession.waitForExistence(timeout: 5), "second demo session should exist")
+        secondSession.tap()
+        let secondTail = textView(containing: "这是第二条历史对话的末尾回复。", in: app)
+        XCTAssertTrue(secondTail.waitForExistence(timeout: 8), "second demo session should render without freezing")
+        XCTAssertTrue(sidebarButton.waitForExistence(timeout: 3), "app must still respond after switching sessions")
+        attachScreenshot("demo-session-switched")
+
+        // Scroll to the very top and ensure the first message clears the real top bar.
+        let firstMessage = textView(containing: "这是第 1 轮提问", in: app)
+        let scroll = app.scrollViews.firstMatch
+        for _ in 0..<16 where !firstMessage.exists {
+            scroll.swipeDown()
+        }
+        XCTAssertTrue(firstMessage.waitForExistence(timeout: 3), "first message should exist at the top")
+        sleep(1)
+        let topBar = app.buttons["打开侧边栏"]
+        XCTAssertTrue(topBar.exists)
+        XCTAssertGreaterThanOrEqual(
+            firstMessage.frame.minY,
+            topBar.frame.maxY - 0.5,
+            "first message must start below the top bar when scrolled to top (message=\(firstMessage.frame.minY), bar=\(topBar.frame.maxY))"
+        )
+        attachScreenshot("demo-top-not-covered")
+    }
+
+    func testEmptyHeroHidesOnTypingAndCanvasTapDismissesKeyboard() throws {
+        let app = launchApp()
+        let hero = app.staticTexts["今天想做点什么？"]
+        XCTAssertTrue(hero.waitForExistence(timeout: 15), "empty-state hero should start visible")
+        let input = inputField(in: app)
+        XCTAssertTrue(input.exists)
+        input.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 8), "keyboard should open")
+        sleep(1)
+
+        input.typeText("a")
+        XCTAssertTrue(hero.waitForNonExistence(timeout: 3), "hero must animate away after the first typed character")
+        attachScreenshot("hero-hidden-after-typing")
+
+        // Tap blank canvas above the composer: keyboard should leave smoothly.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.24)).tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 4), "blank canvas tap should dismiss the keyboard")
+        XCTAssertFalse(hero.exists, "hero must remain hidden while the draft still has text")
+    }
+
+    func testComposerIdleCompactThenFocusGrowsWithoutWidening() throws {
+        let app = launchApp()
+        let input = inputField(in: app)
+        let plus = plusButton(in: app)
+        XCTAssertTrue(plus.waitForExistence(timeout: 15), "plus button should exist")
+        let idlePlusHeight = plus.frame.height
+        let idlePlusMinX = plus.frame.minX
+        let idleInputWidth = input.frame.width
+        XCTAssertLessThanOrEqual(idlePlusHeight, 40, "idle composer should be the shorter compact pill")
+        attachScreenshot("composer-idle-compact")
+
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        sleep(1)
+        let focusedPlusHeight = plus.frame.height
+        XCTAssertGreaterThanOrEqual(focusedPlusHeight, idlePlusHeight + 4, "focusing should visibly grow the composer taller")
+        XCTAssertLessThanOrEqual(abs(plus.frame.minX - idlePlusMinX), 1.5, "composer should grow upward in place, not sideways")
+        XCTAssertLessThanOrEqual(abs(input.frame.width - idleInputWidth), 14, "text field should not become noticeably wider on focus")
+        attachScreenshot("composer-focused-tall")
+    }
+
+    func testVoiceKeepsKeyboardState() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest-skip-connect", "-uitest-voice-layout"]
+        app.launch()
+
+        let input = inputField(in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 15))
+        input.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+        let mic = element("composer.mic", in: app)
+        mic.tap()
+        let cancel = element("composer.voice.cancel", in: app)
+        XCTAssertTrue(cancel.waitForExistence(timeout: 4), "voice mode should start")
+        sleep(1)
+        XCTAssertTrue(keyboard.exists, "entering voice from keyboard-up must keep the keyboard up")
+        attachScreenshot("voice-keyboard-stays")
+        cancel.tap()
+        XCTAssertTrue(element("composer.mic", in: app).waitForExistence(timeout: 3))
+        sleep(1)
+        XCTAssertTrue(keyboard.exists, "cancelling voice must not tear down the keyboard either")
+
+        // Now dismiss the keyboard, start voice again: it must stay down.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22)).tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 4), "canvas tap should dismiss keyboard")
+        element("composer.mic", in: app).tap()
+        XCTAssertTrue(cancel.waitForExistence(timeout: 4), "voice mode should start with keyboard hidden")
+        sleep(1)
+        XCTAssertFalse(keyboard.exists, "entering voice from keyboard-down must not raise the keyboard")
+        attachScreenshot("voice-keyboard-stays-hidden")
+        cancel.tap()
+    }
+
+    func testSidebarMidTransitionShowsStackedCard() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest-skip-connect", "-uitest-sidebar-mid"]
+        app.launch()
+        let search = app.buttons["搜索对话与工作区"]
+        XCTAssertTrue(search.waitForExistence(timeout: 15), "sidebar should be visible at mid transition")
+        sleep(1)
+        attachScreenshot("sidebar-mid-stacked")
+    }
+
+    func testTerminalShowsRunningStateImmediatelyWhileStreaming() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest-skip-connect", "-uitest-terminal-stream"]
+        app.launch()
+        let sidebarButton = app.buttons["打开侧边栏"]
+        XCTAssertTrue(sidebarButton.waitForExistence(timeout: 15))
+        sidebarButton.tap()
+        let consoleButton = app.buttons["操控台"]
+        XCTAssertTrue(consoleButton.waitForExistence(timeout: 5), "console entry should exist in sidebar")
+        consoleButton.tap()
+
+        let input = element("terminal.input", in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 8), "terminal command field should exist")
+        input.tap()
+        input.typeText("ls")
+        let send = element("terminal.send", in: app)
+        XCTAssertTrue(send.waitForExistence(timeout: 3))
+        send.tap()
+
+        let running = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "运行中")).firstMatch
+        XCTAssertTrue(running.waitForExistence(timeout: 1.5), "running state must appear immediately after submit, not after completion")
+        attachScreenshot("terminal-running")
+        let doneLine = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "demo-line-4")).firstMatch
+        XCTAssertTrue(doneLine.waitForExistence(timeout: 5), "streamed output should land in the console")
+        XCTAssertTrue(running.waitForNonExistence(timeout: 3), "running indicator should settle when the stream finishes")
+        attachScreenshot("terminal-stream-finished")
+    }
 }

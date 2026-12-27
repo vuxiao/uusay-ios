@@ -50,13 +50,16 @@ public struct ComposerIslandView: View {
     }
 
     private static var contentSpring: Animation { .snappy(duration: 0.24, extraBounce: 0) }
-    private static var heightSpring: Animation { .snappy(duration: 0.20, extraBounce: 0) }
-    private static var morphSpring: Animation { .spring(response: 0.30, dampingFraction: 0.86) }
+    private static var heightSpring: Animation { .snappy(duration: 0.22, extraBounce: 0) }
+    private static var morphSpring: Animation { .spring(response: 0.36, dampingFraction: 0.86) }
     private static let shellRadius: CGFloat = UUSAYRadius.xl
-    private static let collapsedSingleLineHeight: CGFloat = 44
+    // Idle is a short, compact pill; focusing grows the SAME width upward
+    // into a taller island (never wider) so the morph reads as height, not girth.
+    private static let collapsedSingleLineHeight: CGFloat = 38
     private static let singleLineHeight: CGFloat = 56
+    private static let collapsedControl: CGFloat = 38
     private static let textVerticalPadding: CGFloat = 18
-    private static let collapsedTextVerticalPadding: CGFloat = 12.5
+    private static let collapsedTextVerticalPadding: CGFloat = 9.5
     private static let maxInputLines: Int = 4
 
     /// Idle composer tucks in slightly; tapping / typing / attaching grows the same
@@ -77,8 +80,12 @@ public struct ComposerIslandView: View {
         isExpanded ? Self.textVerticalPadding : Self.collapsedTextVerticalPadding
     }
 
+    private var currentControlSize: CGFloat {
+        isExpanded ? UUSAYSize.control : Self.collapsedControl
+    }
+
     private var controlTopPadding: CGFloat {
-        max(0, (currentSingleLineHeight - UUSAYSize.control) / 2)
+        max(0, (currentSingleLineHeight - currentControlSize) / 2)
     }
 
     private var effectiveFontSize: CGFloat {
@@ -91,6 +98,14 @@ public struct ComposerIslandView: View {
 
     private var isVoiceSessionActive: Bool {
         voiceFlowActive || isFinalizingVoice || store.voice.isRecording || uiTestVoicePreview
+    }
+
+    private var uiTestVoiceLayoutOnly: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-uitest-voice-layout")
+        #else
+        false
+        #endif
     }
 
     private var uiTestForceCamera: Bool {
@@ -110,9 +125,9 @@ public struct ComposerIslandView: View {
     }
 
     private var trailingReserve: CGFloat {
-        if store.chat.isEditing { return UUSAYSize.control }
-        if store.chat.isStreaming && !canSend { return UUSAYSize.control }
-        return UUSAYSize.control + (canSend ? UUSAYSize.control : 0)
+        if store.chat.isEditing { return currentControlSize }
+        if store.chat.isStreaming && !canSend { return currentControlSize }
+        return currentControlSize + (canSend ? currentControlSize : 0)
     }
 
     private var inputPlaceholder: String {
@@ -123,9 +138,9 @@ public struct ComposerIslandView: View {
 
     public var body: some View {
         islandBody
-            // Compact idle pill sits visually tucked in; focusing expands it
-            // wider and taller while the keyboard lift raises it in one motion.
-            .padding(.horizontal, isExpanded ? UUSAYSpacing.sm : 20)
+            // Same horizontal footprint in both states; only the height grows
+            // when focused, while the keyboard lift carries it upward in sync.
+            .padding(.horizontal, UUSAYSpacing.sm)
             .animation(Self.contentSpring, value: store.chat.attachments.count)
             .animation(Self.contentSpring, value: isVoiceSessionActive)
             .animation(Self.heightSpring, value: textViewHeight)
@@ -282,12 +297,45 @@ public struct ComposerIslandView: View {
 
     private var normalInputRow: some View {
         @Bindable var chat = store.chat
+        let voiceActive = isVoiceSessionActive
 
         return HStack(alignment: .top, spacing: 0) {
             plusMenu
 
             ZStack(alignment: .bottomTrailing) {
-                if isVoiceSessionActive {
+                // Keep the text view mounted even in voice mode so first-responder
+                // status (and therefore the keyboard) never drops when tapping the
+                // mic. It simply becomes transparent beneath the dotted waveform.
+                ComposerTextView(
+                    text: $chat.inputText,
+                    contentHeight: $textViewHeight,
+                    fontSize: effectiveFontSize,
+                    maxLines: Self.maxInputLines,
+                    isFocused: $isInputFocused,
+                    proxy: textProxy
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: voiceActive ? 20 : max(textViewHeight, 20))
+                .padding(.vertical, rowVerticalPadding)
+                .padding(.leading, 2)
+                .padding(.trailing, trailingReserve + UUSAYSpacing.xxs)
+                .opacity(voiceActive ? 0 : 1)
+                .allowsHitTesting(!voiceActive)
+                .accessibilityHidden(voiceActive)
+                .overlay(alignment: .topLeading) {
+                    if chat.inputText.isEmpty && !voiceActive {
+                        Text(inputPlaceholder)
+                            .font(.system(size: effectiveFontSize))
+                            .foregroundStyle(Color(uiColor: .placeholderText))
+                            .lineLimit(1)
+                            .padding(.top, rowVerticalPadding)
+                            .padding(.leading, 2)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+
+                if voiceActive {
                     VoiceWaveformView(
                         levels: store.voice.audioLevels,
                         color: store.prefs.accentTheme.color
@@ -295,44 +343,17 @@ public struct ComposerIslandView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(height: 34)
                     .padding(.leading, 2)
-                    .padding(.trailing, UUSAYSize.control + UUSAYSpacing.xxs)
+                    .padding(.trailing, currentControlSize + UUSAYSpacing.xxs)
                     .frame(maxWidth: .infinity, minHeight: currentSingleLineHeight, alignment: .center)
                     .allowsHitTesting(false)
                     .accessibilityElement()
                     .accessibilityLabel("正在聆听")
                     .accessibilityIdentifier("composer.voice")
                     .transition(.opacity)
-                } else {
-                    ComposerTextView(
-                        text: $chat.inputText,
-                        contentHeight: $textViewHeight,
-                        fontSize: effectiveFontSize,
-                        maxLines: Self.maxInputLines,
-                        isFocused: $isInputFocused,
-                        proxy: textProxy
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: max(textViewHeight, 20))
-                    .padding(.vertical, rowVerticalPadding)
-                    .padding(.leading, 2)
-                    .padding(.trailing, trailingReserve + UUSAYSpacing.xxs)
-                    .overlay(alignment: .topLeading) {
-                        if chat.inputText.isEmpty {
-                            Text(inputPlaceholder)
-                                .font(.system(size: effectiveFontSize))
-                                .foregroundStyle(Color(uiColor: .placeholderText))
-                                .lineLimit(1)
-                                .padding(.top, rowVerticalPadding)
-                                .padding(.leading, 2)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .transition(.opacity)
                 }
 
                 trailingInputControls
-                    .frame(height: UUSAYSize.control, alignment: .bottom)
+                    .frame(height: currentControlSize, alignment: .bottom)
                     .padding(.bottom, controlTopPadding)
             }
             .frame(maxWidth: .infinity, minHeight: currentSingleLineHeight, alignment: .top)
@@ -365,7 +386,7 @@ public struct ComposerIslandView: View {
                 .foregroundStyle(.primary)
                 .rotationEffect(.degrees(rotated ? 45 : 0))
                 .animation(Self.morphSpring, value: rotated)
-                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                .frame(width: currentControlSize, height: currentControlSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -409,7 +430,7 @@ public struct ComposerIslandView: View {
             Image(systemName: "mic")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(.primary)
-                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                .frame(width: currentControlSize, height: currentControlSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -429,7 +450,7 @@ public struct ComposerIslandView: View {
                 .background(
                     Circle().fill(enabled ? store.prefs.accentTheme.color : UUSAYTheme.subtleFill(scheme))
                 )
-                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                .frame(width: currentControlSize, height: currentControlSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -451,7 +472,7 @@ public struct ComposerIslandView: View {
                 .background(
                     Circle().fill(enabled ? store.prefs.accentTheme.color : UUSAYTheme.subtleFill(scheme))
                 )
-                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                .frame(width: currentControlSize, height: currentControlSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -470,7 +491,7 @@ public struct ComposerIslandView: View {
                 .frame(width: UUSAYSpacing.sm, height: UUSAYSpacing.sm)
                 .frame(width: UUSAYSize.icon32, height: UUSAYSize.icon32)
                 .background(Circle().fill(Color.primary))
-                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                .frame(width: currentControlSize, height: currentControlSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -496,7 +517,7 @@ public struct ComposerIslandView: View {
                             : store.prefs.accentTheme.color.opacity(0.65)
                     )
                 )
-                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                .frame(width: currentControlSize, height: currentControlSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -703,7 +724,13 @@ public struct ComposerIslandView: View {
 
     private func startTapVoice() async {
         guard !isFinalizingVoice else { return }
-        isInputFocused = false
+        if uiTestVoiceLayoutOnly {
+            voiceFlowActive = true
+            return
+        }
+        // Deliberately do NOT resign first responder here: if the keyboard was
+        // up it stays up (text view remains mounted under the waveform), and if
+        // it was down it stays down.
         voiceFlowActive = true
         let ok = await store.voice.start(localeIdentifier: store.prefs.voiceLocale, holdMode: false)
         if !ok {
@@ -757,7 +784,11 @@ public struct ComposerIslandView: View {
         let newCursor = location + (text as NSString).length
         textProxy.pendingSelection = NSRange(location: newCursor, length: 0)
         store.chat.inputText = updated
-        isInputFocused = true
+        // Restore the keyboard exactly as it was before voice started.
+        if restoreFocusAfterVoice || isInputFocused {
+            isInputFocused = true
+        }
+        restoreFocusAfterVoice = false
     }
 }
 
@@ -1014,79 +1045,66 @@ private struct AttachmentThumbnailView: View {
         }
     }
 }
-// MARK: - Live Voice Waveform (real microphone levels, original liquid-ribbon language)
+// MARK: - Live Voice Waveform (dotted matrix driven by real microphone levels)
 
-/// A continuous liquid ribbon driven by the rolling microphone RMS buffer.
-/// Unlike a generic bar meter, the ribbon keeps a slow breathing ripple in
-/// silence and swells / travels when the user speaks, so the control always
-/// feels alive while its amplitude is a truthful readout of voice energy.
+/// A matrix of soft dots: silence keeps a gently breathing centre line, while
+/// real speech makes each column grow symmetrically up and down like an audio
+/// equaliser made of particles. Columns are cosine-interpolated from the rolling
+/// 24-sample RMS buffer so the contour undulates smoothly instead of jumping.
 private struct VoiceWaveformView: View {
     let levels: [Float]
     let color: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private let columns = 27
+    private let maxDotsEachSide = 4
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
             Canvas { context, size in
                 let time = timeline.date.timeIntervalSinceReferenceDate
-                let samples = 56
-                func halfHeight(at u: CGFloat, phase: Double, energyScale: CGFloat) -> CGFloat {
-                    let values = levels.isEmpty ? [Float(0.10)] : levels
+                let values = levels.isEmpty ? [Float(0.08)] : levels
+                let columnWidth = size.width / CGFloat(columns)
+                let centerY = size.height / 2
+                let rowGap = max(2.8, (size.height - 3.2) / CGFloat(maxDotsEachSide * 2))
+                let dotRadius: CGFloat = 1.45
+
+                for column in 0..<columns {
+                    let u = CGFloat(column) / CGFloat(columns - 1)
                     let pos = u * CGFloat(max(values.count - 1, 1))
                     let lower = Int(floor(pos))
                     let upper = min(lower + 1, values.count - 1)
-                    let frac = pos - CGFloat(lower)
+                    let rawFrac = pos - CGFloat(lower)
+                    let frac = (1 - cos(rawFrac * .pi)) / 2
                     let raw = Double(values[lower]) * Double(1 - frac) + Double(values[upper]) * Double(frac)
-                    let level = min(1.0, max(0.06, raw))
-                    // Slow breathing base keeps the ribbon visibly alive while
-                    // listening; the real level pushes amplitude upward.
-                    let breath = 0.16 + 0.055 * sin(time * 1.8 + Double(u) * 2.4)
-                    let ripple = 0.76 + 0.24 * sin(Double(u) * 11.0 - time * 5.4 + phase)
-                    let half = (level * 0.86 + breath) * Double(size.height) * 0.5 * ripple * Double(energyScale)
-                    return max(1.6, min(size.height * 0.46, CGFloat(half)))
-                }
+                    let level = min(1.0, max(0.0, raw))
 
-                func ribbonPath(phase: Double, energyScale: CGFloat) -> Path {
-                    var top: [CGPoint] = []
-                    var bottom: [CGPoint] = []
-                    top.reserveCapacity(samples)
-                    bottom.reserveCapacity(samples)
-                    for i in 0..<samples {
-                        let u = CGFloat(i) / CGFloat(samples - 1)
-                        let x = u * size.width
-                        let h = halfHeight(at: u, phase: phase, energyScale: energyScale)
-                        top.append(CGPoint(x: x, y: size.height / 2 - h))
-                        bottom.append(CGPoint(x: x, y: size.height / 2 + h))
+                    // A quiet breathing line + speech envelope with a slow
+                    // travelling ripple keeps the dots alive and fluid.
+                    let breath = 0.5 + 0.5 * sin(time * 2.0 - Double(u) * 3.4)
+                    let murmur = 0.07 + 0.075 * breath
+                    let ripple = 0.90 + 0.10 * sin(time * 5.2 - Double(u) * 7.5)
+                    let amplitude = min(1.0, max(murmur, level * ripple))
+                    let reach = CGFloat(amplitude) * CGFloat(maxDotsEachSide)
+                    let x = columnWidth * (CGFloat(column) + 0.5)
+
+                    for offset in -maxDotsEachSide...maxDotsEachSide {
+                        let distance = CGFloat(abs(offset))
+                        guard distance <= reach + 0.05 else { continue }
+                        let edge = min(1.0, max(0.0, (reach - distance) / 0.85 + 0.32))
+                        let radius = dotRadius * (0.80 + 0.20 * edge)
+                        let rect = CGRect(
+                            x: x - radius,
+                            y: centerY - CGFloat(offset) * rowGap - radius,
+                            width: radius * 2,
+                            height: radius * 2
+                        )
+                        context.fill(
+                            Path(ellipseIn: rect),
+                            with: .color(color.opacity(0.28 + 0.72 * edge))
+                        )
                     }
-                    var path = Path()
-                    path.move(to: top[0])
-                    for point in top.dropFirst() { path.addLine(to: point) }
-                    for point in bottom.reversed() { path.addLine(to: point) }
-                    path.closeSubpath()
-                    return path
                 }
-
-                let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                // Soft echo ribbon trailing behind the main flow.
-                context.opacity = 1
-                context.fill(
-                    ribbonPath(phase: -0.9, energyScale: 0.62),
-                    with: .color(color.opacity(0.20))
-                )
-                var glow = context
-                glow.addFilter(.shadow(color: color.opacity(0.30), radius: 6, x: 0, y: 0))
-                glow.fill(
-                    ribbonPath(phase: 0, energyScale: 1),
-                    with: .linearGradient(
-                        Gradient(colors: [
-                            color.opacity(0.92),
-                            color.opacity(0.62),
-                            color.opacity(0.92)
-                        ]),
-                        startPoint: CGPoint(x: 0, y: center.y),
-                        endPoint: CGPoint(x: size.width, y: center.y)
-                    )
-                )
             }
         }
         .frame(maxWidth: .infinity)

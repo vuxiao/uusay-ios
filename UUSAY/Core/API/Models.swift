@@ -766,6 +766,11 @@ public struct BackupEntryDTO: Sendable, Codable, Identifiable, Equatable {
 
 // MARK: - Terminal
 
+public enum TerminalStreamEvent: Sendable {
+    case delta(String)
+    case finished(output: String?, cwd: String?, exitOk: Bool?, durationMs: UInt64?)
+}
+
 public struct TerminalExecResponse: Sendable, Codable {
     public let ok: Bool
     public let exitOk: Bool

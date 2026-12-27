@@ -115,7 +115,9 @@ public struct ChatScreen: View {
             ChatMessageArea(
                 chat: chat,
                 model: scrollModel,
+                topContentInset: windowTopInset + UUSAYSize.control + UUSAYSpacing.sm,
                 onFocusInput: { isInputFocused = true },
+                onBackgroundTap: dismissKeyboard,
                 placeholder: { emptyWelcomeView }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -218,7 +220,7 @@ public struct ChatScreen: View {
                 let panelHeight = PlusAttachmentMenuView.height
                 // Must mirror ComposerIslandView's outer horizontal padding so the
                 // menu's bottom-left corner shares the exact arc of the glass shell.
-                let islandInset: CGFloat = (isInputFocused || !store.chat.inputText.isEmpty || !store.chat.attachments.isEmpty || store.chat.isEditing) ? UUSAYSpacing.sm : 20
+                let islandInset: CGFloat = UUSAYSpacing.sm
                 let leading = min(max(frame.minX + islandInset, 12), geo.size.width - panelWidth - 12)
                 // The island frame is measured on ComposerIslandView itself (before
                 // keyboard padding), so maxY is the bottom edge of the glass shell.
@@ -275,7 +277,15 @@ public struct ChatScreen: View {
             }
             .padding(.top, UUSAYSpacing.xs)
             .padding(.bottom, keyboardLift)
-            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: keyboardLift)
+            // No second spring here: KeyboardObserver already drives height with
+            // the system keyboard curve. Adding another animation made the island
+            // and the empty-state icon move in two different timings.
+    }
+
+    private func dismissKeyboard() {
+        guard isInputFocused || showPlusMenu else { return }
+        showPlusMenu = false
+        isInputFocused = false
     }
 
     // MARK: - Floating Liquid Glass Top Bar (Unified Native Menu!)
@@ -484,7 +494,7 @@ public struct ChatScreen: View {
 
     private var emptyWelcomeView: some View {
         VStack(spacing: UUSAYSpacing.lg) {
-            Spacer()
+            Spacer(minLength: 0)
             UUSAYPrismMark(size: UUSAYSize.tile, accent: store.prefs.accentTheme.color)
             Text("今天想做点什么？")
                 .font(.title3.weight(.semibold))
@@ -506,9 +516,13 @@ public struct ChatScreen: View {
                 }
                 .buttonStyle(.plain)
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
         .padding(.bottom, 24)
+        // The whole hero (icon + title) travels smoothly with the keyboard-safe
+        // bottom inset and with the composer's own height change instead of
+        // snapping to the new centre.
+        .animation(UUSAYMotion.standard, value: isInputFocused)
     }
 }
 
@@ -518,23 +532,35 @@ private struct ChatMessageArea<Placeholder: View>: View {
     @Environment(AppStore.self) private var store
     let chat: ChatViewModel
     let model: ChatScrollModel
+    let topContentInset: CGFloat
     let onFocusInput: () -> Void
+    let onBackgroundTap: () -> Void
     @ViewBuilder let placeholder: () -> Placeholder
 
     var body: some View {
         @Bindable var scroll = model
 
         ZStack {
+            // Always-present blank canvas hit area: with keyboard up (even when
+            // the empty-state hero is hidden by typed text) a tap anywhere above
+            // the composer dismisses the keyboard.
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onBackgroundTap)
+
             if chat.messages.isEmpty {
                 if chat.isLoadingSession {
                     loadingSessionView
-                } else {
+                } else if chat.inputText.isEmpty {
                     placeholder()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: onBackgroundTap)
+                        .transition(.opacity.combined(with: .scale(scale: 0.90, anchor: .center)))
                 }
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: UUSAYSpacing.lg) {
+                    LazyVStack(alignment: .leading, spacing: UUSAYSpacing.lg) {
                         ForEach(chat.messages) { msg in
                             MessageRowView(
                                 message: msg,
@@ -579,8 +605,10 @@ private struct ChatMessageArea<Placeholder: View>: View {
                 // snapshot can survive a session switch.
                 .id(chat.sessionId ?? "__draft_chat__")
                 // Scroll content runs under the pinned glass bar (for the native
-                // soft edge blur) while the first row starts below it.
-                .contentMargins(.top, 52, for: .scrollContent)
+                // soft edge blur) while the first row starts below its real
+                // bottom edge — 52pt only cleared the status bar, so the first
+                // message was clipped by the model capsule.
+                .contentMargins(.top, topContentInset, for: .scrollContent)
                 .ignoresSafeArea(.container, edges: .top)
                 .defaultScrollAnchor(.bottom)
                 // Native bottom-edge tracking: while the position stays at the
@@ -591,6 +619,11 @@ private struct ChatMessageArea<Placeholder: View>: View {
                 .scrollPosition($scroll.scrollPosition)
                 .scrollIndicators(.automatic)
                 .scrollDismissesKeyboard(.interactively)
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        onBackgroundTap()
+                    }
+                )
                 .scrollEdgeEffectStyle(.soft, for: .all)
                 .onScrollGeometryChange(for: CGFloat.self) { geo in
                     // `visibleRect` is expressed in content coordinates and already
@@ -617,6 +650,7 @@ private struct ChatMessageArea<Placeholder: View>: View {
                 }
             }
         }
+        .animation(.smooth(duration: 0.28), value: chat.inputText.isEmpty)
     }
 
     private func pinToBottom(animated: Bool) {

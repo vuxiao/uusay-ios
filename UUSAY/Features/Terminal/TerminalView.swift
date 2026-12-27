@@ -52,22 +52,45 @@ public struct TerminalView: View {
                                             .foregroundStyle(.primary)
                                             .textSelection(.enabled)
                                         Spacer()
-                                        Text("\(entry.durationMs)ms")
-                                            .font(.caption2.monospaced())
-                                            .foregroundStyle(entry.exitOk ? Color.secondary : Color.red)
+                                        if entry.isRunning {
+                                            TimelineView(.periodic(from: entry.startedAt, by: 0.1)) { context in
+                                                HStack(spacing: 5) {
+                                                    BreathingDotsView(color: store.prefs.accentTheme.color)
+                                                    Text("运行中 \(Self.elapsedLabel(context.date.timeIntervalSince(entry.startedAt)))")
+                                                        .font(.caption2.monospaced())
+                                                        .foregroundStyle(store.prefs.accentTheme.color)
+                                                        .monospacedDigit()
+                                                }
+                                            }
+                                        } else {
+                                            Text("\(entry.durationMs)ms")
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(entry.exitOk == false ? Color.red : Color.secondary)
+                                        }
                                     }
                                     if !entry.output.isEmpty {
                                         Text(entry.output)
                                             .font(.system(size: 12.5 * store.prefs.textScale, design: .monospaced))
-                                            .foregroundStyle(entry.exitOk ? Color.primary.opacity(0.88) : Color.red)
+                                            .foregroundStyle(entry.exitOk == false ? Color.red : Color.primary.opacity(0.88))
                                             .textSelection(.enabled)
                                             .frame(maxWidth: .infinity, alignment: .leading)
+                                            .transition(.opacity)
+                                    } else if entry.isRunning {
+                                        HStack(spacing: 6) {
+                                            ProgressView().controlSize(.mini)
+                                            Text("正在执行…")
+                                                .font(.caption.monospaced())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .transition(.opacity)
                                     }
                                     Rectangle()
                                         .fill(UUSAYTheme.hairline(scheme))
                                         .frame(height: 0.6)
                                 }
                                 .id(entry.id)
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
                             }
                         }
                         Color.clear.frame(height: 12).id("term-bottom")
@@ -85,6 +108,11 @@ public struct TerminalView: View {
                 }
                 .onChange(of: store.terminalEntries.count) { _, _ in
                     withAnimation(.easeOut(duration: 0.18)) {
+                        proxy.scrollTo("term-bottom", anchor: .bottom)
+                    }
+                }
+                .onChange(of: store.terminalEntries.last?.output.count ?? 0) { _, _ in
+                    withAnimation(.easeOut(duration: 0.12)) {
                         proxy.scrollTo("term-bottom", anchor: .bottom)
                     }
                 }
@@ -181,6 +209,7 @@ public struct TerminalView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .focused($isCommandFocused)
+                .accessibilityIdentifier("terminal.input")
                 .submitLabel(.send)
                 .onSubmit {
                     if !store.terminalScriptMode {
@@ -207,6 +236,8 @@ public struct TerminalView: View {
                 .disabled(isRunning || commandText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
+                .accessibilityLabel("运行命令")
+                .accessibilityIdentifier("terminal.send")
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
@@ -221,9 +252,17 @@ public struct TerminalView: View {
     }
 
     private func runCommand() async {
-        guard let api = store.api else { return }
         let cmd = commandText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cmd.isEmpty, !isRunning else { return }
+        #if DEBUG
+        let demoStream = ProcessInfo.processInfo.arguments.contains("-uitest-terminal-stream")
+        #else
+        let demoStream = false
+        #endif
+        guard let api = store.api else {
+            if demoStream { await runDemoStream(cmd) }
+            return
+        }
 
         commandText = ""
         isRunning = true
@@ -234,24 +273,98 @@ public struct TerminalView: View {
         HapticsEngine.button(store.prefs, style: .light)
         defer { isRunning = false }
 
-        do {
-            let resp = try await api.execTerminal(command: cmd, cwd: store.terminalCwd)
-            store.terminalEntries.append(TerminalEntry(
-                command: cmd,
-                cwd: store.terminalCwd,
-                output: resp.output,
-                exitOk: resp.exitOk,
-                durationMs: resp.durationMs
-            ))
-            store.terminalCwd = resp.cwd
-        } catch {
-            store.terminalEntries.append(TerminalEntry(
-                command: cmd,
-                cwd: store.terminalCwd,
-                output: error.localizedDescription,
-                exitOk: false,
-                durationMs: 0
-            ))
+        let entry = TerminalEntry(
+            command: cmd,
+            cwd: store.terminalCwd,
+            output: "",
+            exitOk: nil,
+            durationMs: 0,
+            startedAt: Date(),
+            isRunning: true
+        )
+        let entryId = entry.id
+        store.terminalEntries.append(entry)
+
+        func mutate(_ transform: (inout TerminalEntry) -> Void) {
+            guard let idx = store.terminalEntries.firstIndex(where: { $0.id == entryId }) else { return }
+            transform(&store.terminalEntries[idx])
         }
+        func elapsedMs() -> UInt64 {
+            UInt64(max(0, Date().timeIntervalSince(entry.startedAt)) * 1000)
+        }
+
+        var accumulated = ""
+        var finalCwd = store.terminalCwd
+        var finalExitOk: Bool?
+        var finalDuration: UInt64?
+
+        do {
+            for try await event in api.streamTerminal(command: cmd, cwd: store.terminalCwd) {
+                switch event {
+                case .delta(let text):
+                    guard !text.isEmpty else { continue }
+                    accumulated += text
+                    mutate { $0.output = accumulated }
+                case .finished(let output, let cwd, let exitOk, let durationMs):
+                    if let output { accumulated = output }
+                    if let cwd, !cwd.isEmpty { finalCwd = cwd }
+                    if let exitOk { finalExitOk = exitOk }
+                    if let durationMs { finalDuration = durationMs }
+                    mutate { $0.output = accumulated }
+                }
+            }
+            mutate {
+                $0.output = accumulated
+                $0.cwd = finalCwd
+                $0.exitOk = finalExitOk ?? true
+                $0.durationMs = finalDuration ?? elapsedMs()
+                $0.isRunning = false
+            }
+            store.terminalCwd = finalCwd
+        } catch {
+            let message = error.localizedDescription
+            let combined = accumulated.isEmpty
+                ? message
+                : accumulated + (accumulated.hasSuffix("\n") ? "" : "\n") + message
+            mutate {
+                $0.output = combined
+                $0.exitOk = false
+                $0.durationMs = elapsedMs()
+                $0.isRunning = false
+            }
+        }
+    }
+
+    #if DEBUG
+    /// Offline UI-test driver for the streaming console path.
+    private func runDemoStream(_ cmd: String) async {
+        commandText = ""
+        isRunning = true
+        defer { isRunning = false }
+        let entry = TerminalEntry(command: cmd, cwd: store.terminalCwd, output: "", exitOk: nil, startedAt: Date(), isRunning: true)
+        let entryId = entry.id
+        store.terminalEntries.append(entry)
+        let lines = ["demo-line-1\n", "demo-line-2\n", "demo-line-3\n", "demo-line-4\n"]
+        var text = ""
+        for line in lines {
+            try? await Task.sleep(for: .milliseconds(260))
+            text += line
+            if let idx = store.terminalEntries.firstIndex(where: { $0.id == entryId }) {
+                store.terminalEntries[idx].output = text
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(220))
+        if let idx = store.terminalEntries.firstIndex(where: { $0.id == entryId }) {
+            store.terminalEntries[idx].exitOk = true
+            store.terminalEntries[idx].durationMs = UInt64(max(0, Date().timeIntervalSince(entry.startedAt)) * 1000)
+            store.terminalEntries[idx].isRunning = false
+        }
+    }
+    #endif
+
+    private static func elapsedLabel(_ seconds: TimeInterval) -> String {
+        let clamped = max(0, seconds)
+        if clamped < 60 { return String(format: "%.1fs", clamped) }
+        return String(format: "%d:%02d", Int(clamped) / 60, Int(clamped) % 60)
     }
 }

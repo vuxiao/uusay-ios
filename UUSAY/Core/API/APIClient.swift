@@ -433,6 +433,173 @@ public actor APIClient {
         )
     }
 
+    /// Streaming console execution. Uses the same `/api/terminal/exec` request
+    /// with an SSE-capable Accept header:
+    /// - `text/event-stream` / `application/x-ndjson` / `text/plain`: emitted as
+    ///   `.delta` chunks the moment each frame arrives;
+    /// - plain `application/json`: decoded once as `.finished` (the view still
+    ///   shows a live running entry and elapsed timer while waiting).
+    public func streamTerminal(command: String, cwd: String?, timeoutSecs: UInt64 = 60) -> AsyncThrowingStream<TerminalStreamEvent, Error> {
+        struct Body: Encodable {
+            let command: String
+            let cwd: String?
+            let timeout_secs: UInt64
+        }
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    var req = try makeRequest(
+                        method: "POST",
+                        path: "/api/terminal/exec",
+                        bodyData: encode(Body(command: command, cwd: cwd, timeout_secs: timeoutSecs))
+                    )
+                    req.setValue("text/event-stream, application/x-ndjson, text/plain, application/json", forHTTPHeaderField: "Accept")
+                    req.timeoutInterval = TimeInterval(timeoutSecs) + 20
+
+                    let config = URLSessionConfiguration.default
+                    config.timeoutIntervalForRequest = TimeInterval(timeoutSecs) + 10
+                    config.timeoutIntervalForResource = TimeInterval(timeoutSecs) + 20
+                    let streamSession = URLSession(configuration: config)
+                    defer { streamSession.invalidateAndCancel() }
+
+                    let (bytes, response) = try await streamSession.bytes(for: req)
+                    guard let http = response as? HTTPURLResponse else {
+                        throw APIError.network("无效的终端响应")
+                    }
+                    if http.statusCode == 401 { throw APIError.unauthorized }
+                    if !(200...299).contains(http.statusCode) {
+                        var errBuf = Data()
+                        for try await b in bytes {
+                            errBuf.append(b)
+                            if errBuf.count > 4096 { break }
+                        }
+                        let msg = String(data: errBuf, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+                        throw APIError.http(status: http.statusCode, message: msg)
+                    }
+
+                    let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                    if contentType.contains("application/json") {
+                        var data = Data()
+                        for try await b in bytes { data.append(b) }
+                        let resp = try decoder.decode(TerminalExecResponse.self, from: data)
+                        continuation.yield(.finished(
+                            output: resp.output,
+                            cwd: resp.cwd,
+                            exitOk: resp.exitOk,
+                            durationMs: resp.durationMs
+                        ))
+                        continuation.finish()
+                        return
+                    }
+
+                    var eventName = ""
+                    var dataLines: [String] = []
+
+                    func flush() {
+                        guard !dataLines.isEmpty else { eventName = ""; return }
+                        let payload = dataLines.joined(separator: "\n")
+                        let name = eventName
+                        eventName = ""
+                        dataLines.removeAll(keepingCapacity: true)
+                        if let ev = Self.parseTerminalStreamPayload(name: name, payload: payload) {
+                            continuation.yield(ev)
+                        }
+                    }
+
+                    for try await rawLine in bytes.lines {
+                        try Task.checkCancellation()
+                        let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
+                        if contentType.contains("text/event-stream") {
+                            if line.isEmpty { flush(); continue }
+                            if line.hasPrefix(":") { continue }
+                            if line.hasPrefix("event:") {
+                                eventName = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                            } else if line.hasPrefix("data:") {
+                                let piece = line.dropFirst(5)
+                                let payload = piece.hasPrefix(" ") ? String(piece.dropFirst()) : String(piece)
+                                if payload.trimmingCharacters(in: .whitespaces) == "[DONE]" { flush(); continue }
+                                // Fast path for single-line JSON events.
+                                if dataLines.isEmpty,
+                                   let ev = Self.parseTerminalStreamPayload(name: eventName, payload: payload) {
+                                    continuation.yield(ev)
+                                } else {
+                                    dataLines.append(payload)
+                                }
+                            }
+                        } else if line.isEmpty {
+                            continue
+                        } else if let ev = Self.parseTerminalStreamPayload(name: "", payload: line) {
+                            continuation.yield(ev)
+                        } else if contentType.contains("text/plain") {
+                            continuation.yield(.delta(line + "\n"))
+                        }
+                    }
+                    flush()
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    nonisolated private static func parseTerminalStreamPayload(name: String, payload: String) -> TerminalStreamEvent? {
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "[DONE]" { return nil }
+        let lowerName = name.lowercased()
+        let data = trimmed.data(using: .utf8)
+        let value = data.flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
+        guard let obj = value?.objectValue else {
+            // Plain chunk text (SSE `data: ...` or raw output line).
+            if lowerName.contains("error") { return .delta(trimmed + "\n") }
+            return .delta(payload.hasSuffix("\n") ? payload : payload + (name.isEmpty ? "\n" : ""))
+        }
+
+        func string(_ keys: String...) -> String? {
+            for key in keys {
+                if let s = obj[key]?.stringValue, !s.isEmpty { return s }
+            }
+            return nil
+        }
+        let kind = (obj["type"]?.stringValue ?? obj["event"]?.stringValue ?? lowerName).lowercased()
+
+        // Final response object (same shape as /api/terminal/exec).
+        if obj["output"] != nil && (obj["ok"] != nil || obj["exit_ok"] != nil || obj["cwd"] != nil) {
+            return .finished(
+                output: obj["output"]?.stringValue ?? "",
+                cwd: obj["cwd"]?.stringValue,
+                exitOk: obj["exit_ok"]?.boolValue ?? obj["exitOk"]?.boolValue,
+                durationMs: obj["duration_ms"]?.intValue.map(UInt64.init) ?? obj["durationMs"]?.intValue.map(UInt64.init)
+            )
+        }
+
+        if kind.contains("done") || kind.contains("finish") || kind.contains("result") || kind.contains("exit") {
+            let output = string("output", "full_output", "result")
+            return .finished(
+                output: output,
+                cwd: string("cwd"),
+                exitOk: obj["exit_ok"]?.boolValue ?? obj["exitOk"]?.boolValue,
+                durationMs: obj["duration_ms"]?.intValue.map(UInt64.init) ?? obj["durationMs"]?.intValue.map(UInt64.init)
+            )
+        }
+
+        if let chunk = string("delta", "chunk", "text", "line", "stdout", "data") {
+            // A streamed line usually omits its newline in JSON; add one when the
+            // server marked this frame as a whole line.
+            if (kind == "line" || kind == "stdout_line"), !chunk.hasSuffix("\n") {
+                return .delta(chunk + "\n")
+            }
+            return .delta(chunk)
+        }
+        if let number = obj["exit_code"]?.intValue {
+            return .finished(output: nil, cwd: string("cwd"), exitOk: number == 0, durationMs: nil)
+        }
+        return nil
+    }
+
     // MARK: - File Explorer & Editor
 
     public func listFiles(path: String) async throws -> FsListResponse {
