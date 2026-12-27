@@ -553,6 +553,9 @@ public actor APIClient {
         let data = trimmed.data(using: .utf8)
         let value = data.flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
         guard let obj = value?.objectValue else {
+            if lowerName.contains("done") || lowerName.contains("finish") || lowerName.contains("result") {
+                return .finished(output: nil, cwd: nil, exitOk: nil, durationMs: nil)
+            }
             // Plain chunk text (SSE `data: ...` or raw output line).
             if lowerName.contains("error") { return .delta(trimmed + "\n") }
             return .delta(payload.hasSuffix("\n") ? payload : payload + (name.isEmpty ? "\n" : ""))
@@ -586,7 +589,7 @@ public actor APIClient {
             )
         }
 
-        if let chunk = string("delta", "chunk", "text", "line", "stdout", "data") {
+        if let chunk = string("delta", "chunk", "text", "line", "stdout", "data", "output") {
             // A streamed line usually omits its newline in JSON; add one when the
             // server marked this frame as a whole line.
             if (kind == "line" || kind == "stdout_line"), !chunk.hasSuffix("\n") {
