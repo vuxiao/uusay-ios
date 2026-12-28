@@ -282,6 +282,15 @@ public actor APIClient {
         let _: JSONValue = try await requestJSON(method: "DELETE", path: "/api/sessions/\(Self.pathSegment(id))/grants")
     }
 
+    public func endorseSession(id: String, source: String = "ios_owner_tap") async throws -> JSONValue {
+        struct Body: Encodable { let source: String }
+        return try await requestJSON(
+            method: "POST",
+            path: "/api/sessions/\(Self.pathSegment(id))/endorse",
+            bodyData: encode(Body(source: source))
+        )
+    }
+
     public func makeChatRequest(
         sessionId: String,
         message: String,

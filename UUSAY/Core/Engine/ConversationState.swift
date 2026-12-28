@@ -13,6 +13,7 @@ public final class ConversationState {
     public var messages: [DisplayMessage] = []
     public var grants: [String] = []
     public var files: [String] = []
+    public var ifcInteg: String = "trusted_owner"
     public var isStreaming = false
     public var isThinkingPhase = false
     public var currentPhaseLabel = ""

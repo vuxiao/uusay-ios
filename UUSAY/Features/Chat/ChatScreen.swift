@@ -44,6 +44,10 @@ public struct ChatScreen: View {
     @State private var showDeleteConfirm = false
     @State private var currentSessionIdForDeletion: String?
     @State private var windowTopInset: CGFloat = WindowTopInsetProbe.current()
+    @State private var windowBottomInset: CGFloat = UIApplication.shared.connectedScenes
+        .compactMap { $0 as? UIWindowScene }
+        .compactMap { $0.keyWindow }
+        .first?.safeAreaInsets.bottom ?? 0
     @State private var showPlusMenu = false
     @State private var plusMenuChoice: PlusMenuChoice?
 
@@ -194,13 +198,9 @@ public struct ChatScreen: View {
     private var keyboardLift: CGFloat {
         let overlap = keyboard.height
         guard overlap > 1 else { return 0 }
-        let bottomSafeArea = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .compactMap { $0.keyWindow }
-            .first?.safeAreaInsets.bottom ?? 0
         // Keep a breathing gap between the island and the keyboard instead of
         // letting the glass shell sit flush against the first key row.
-        return max(0, overlap - bottomSafeArea) + 10
+        return max(0, overlap - windowBottomInset) + 10
     }
 
     private var selectedModelOptionID: String {
@@ -456,6 +456,13 @@ public struct ChatScreen: View {
                             Label("本对话文件 (\(store.chat.sessionFiles.count))", systemImage: "doc.text")
                         }
                         if store.chat.sessionId != nil {
+                            if store.chat.ifcInteg == "untrusted_external" {
+                                Button {
+                                    Task { await store.chat.endorseCurrentSession(store: store) }
+                                } label: {
+                                    Label("信任当前对话", systemImage: "checkmark.seal")
+                                }
+                            }
                             Button {
                                 Task { await store.chat.compactSession(store: store) }
                             } label: {

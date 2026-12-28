@@ -11,6 +11,8 @@ public enum AgentSSEEvent: Sendable {
     case subagentDelta(id: String, text: String)
     case subagentDone(id: String, ok: Bool, summary: String)
     case outboxHold(OutboxItemDTO)
+    case outboxReceipt([OutboxItemDTO])
+    case ifc(integ: String)
     case verify(ok: Bool, output: String)
     case amsPhase(role: String, label: String)
     case error(String)
@@ -221,6 +223,17 @@ public enum SSEStreamClient {
         case "outbox_hold", "outboxHold":
             if let jsonData, let item = try? decoder.decode(OutboxItemDTO.self, from: jsonData) {
                 return .outboxHold(item)
+            }
+            return nil
+        case "outbox_receipt", "outboxReceipt":
+            struct ReceiptEnvelope: Decodable { let receipts: [OutboxItemDTO] }
+            if let jsonData, let env = try? decoder.decode(ReceiptEnvelope.self, from: jsonData) {
+                return .outboxReceipt(env.receipts)
+            }
+            return nil
+        case "ifc":
+            if let integ = str("integ") {
+                return .ifc(integ: integ)
             }
             return nil
         case "verify":

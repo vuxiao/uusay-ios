@@ -46,6 +46,7 @@ public struct DisplayMessage: Identifiable, Equatable, Sendable {
     public var elapsedSeconds: Int
     public var statusHint: String
     public var attachedFilenames: [String]
+    public var attachedThumbnails: [Data]
     /// Exact index of this message in the server session's raw `messages` array (used for edit & regenerate rewind).
     public var rawMessageIndex: Int?
 
@@ -61,6 +62,7 @@ public struct DisplayMessage: Identifiable, Equatable, Sendable {
         elapsedSeconds: Int = 0,
         statusHint: String = "",
         attachedFilenames: [String] = [],
+        attachedThumbnails: [Data] = [],
         rawMessageIndex: Int? = nil
     ) {
         self.id = id
@@ -76,6 +78,7 @@ public struct DisplayMessage: Identifiable, Equatable, Sendable {
         self.elapsedSeconds = elapsedSeconds
         self.statusHint = statusHint
         self.attachedFilenames = attachedFilenames
+        self.attachedThumbnails = attachedThumbnails
         self.rawMessageIndex = rawMessageIndex
     }
 
@@ -128,6 +131,10 @@ public final class ChatViewModel {
     public var sessionFiles: [String] {
         get { activeState.files }
         set { activeState.files = newValue }
+    }
+    public var ifcInteg: String {
+        get { activeState.ifcInteg }
+        set { activeState.ifcInteg = newValue }
     }
 
     public var attachments: [PendingAttachment] = []
@@ -255,6 +262,7 @@ public final class ChatViewModel {
                 state.grants = cached.grants
                 state.files = Self.collectFiles(from: converted)
                 state.title = cached.detail.title.isEmpty ? title : cached.detail.title
+                if let integ = cached.detail.ifcInteg, !integ.isEmpty { state.ifcInteg = integ }
                 state.hasLoadedOnce = true
                 state.isLoadingSession = false
             }
@@ -271,6 +279,7 @@ public final class ChatViewModel {
             guard gen == state.loadGeneration, !state.isStreaming else { return }
             state.grants = grants
             state.title = detail.title.isEmpty ? title : detail.title
+            if let integ = detail.ifcInteg, !integ.isEmpty { state.ifcInteg = integ }
             state.messages = converted
             state.files = Self.collectFiles(from: converted)
             state.hasLoadedOnce = true
@@ -295,7 +304,7 @@ public final class ChatViewModel {
         var built: [DisplayMessage] = []
         for (idx, text) in texts.enumerated() {
             built.append(DisplayMessage(
-                id: idx % 2 == 0 ? "u-\(idx)" : "a-\(idx)",
+                id: idx % 2 == 0 ? "\(id)-u-\(idx)" : "\(id)-a-\(idx)",
                 role: idx % 2 == 0 ? "user" : "assistant",
                 content: text,
                 rawMessageIndex: idx
@@ -552,11 +561,12 @@ public final class ChatViewModel {
 
         var uploadedPaths: [String] = []
         var uploadedNames: [String] = []
+        var uploadedThumbs: [Data] = []
         for att in outgoingAttachments {
             guard state.loadGeneration == sendGen, state.sessionId == activeSessionId else { return }
             do {
                 let resp = try await api.uploadFile(
-                    dir: "/tmp/uusay-uploads",
+                    dir: "",
                     name: att.filename,
                     data: att.data,
                     overwrite: false,
@@ -564,6 +574,13 @@ public final class ChatViewModel {
                 )
                 uploadedPaths.append(resp.path)
                 uploadedNames.append(att.filename)
+                if att.isImage {
+                    let rawData = att.data
+                    let thumb = await Task.detached(priority: .userInitiated) {
+                        ImageDownsampler.thumbnailJPEG(from: rawData, maxPixel: 240)
+                    }.value
+                    if let thumb { uploadedThumbs.append(thumb) }
+                }
             } catch {
                 guard state.loadGeneration == sendGen, state.sessionId == activeSessionId else { return }
                 if activeState === state {
@@ -584,7 +601,8 @@ public final class ChatViewModel {
             id: userMsgId,
             role: "user",
             content: outgoingText,
-            attachedFilenames: uploadedNames
+            attachedFilenames: uploadedNames,
+            attachedThumbnails: uploadedThumbs
         ))
         let assistantId = UUID().uuidString
         state.messages.append(DisplayMessage(
@@ -739,6 +757,22 @@ public final class ChatViewModel {
                         }
                         state.currentPhaseLabel = "等待你的确认"
                         state.messages[idx].statusHint = "等待你的确认"
+
+                    case .outboxReceipt(let items):
+                        for r in items {
+                            self?.updateOutboxStatus(
+                                state: state,
+                                id: r.id,
+                                newStatus: r.status,
+                                resultSummary: r.resultSummary.isEmpty ? nil : r.resultSummary
+                            )
+                        }
+                        Task { await store.refreshOutboxOnly() }
+
+                    case .ifc(let integ):
+                        if !integ.isEmpty {
+                            state.ifcInteg = integ
+                        }
 
                     case .verify(let ok, let output):
                         state.messages[idx].workSteps.append(WorkStepItem(
@@ -1015,6 +1049,9 @@ public final class ChatViewModel {
                     }
                     userSeen += 1
                 }
+                if let integ = detail.ifcInteg, !integ.isEmpty {
+                    state.ifcInteg = integ
+                }
                 SessionDiskCache.save(id: sessionId, detail: detail, grants: state.grants)
             } else if state.activeTurnId == nil, state.sessionId == sessionId, localBubbleIsEmpty(),
                       let idx = state.messages.firstIndex(where: { $0.id == assistantId }) {
@@ -1027,14 +1064,29 @@ public final class ChatViewModel {
         }
     }
 
-    // MARK: - Inline Approvals
+    // MARK: - Inline Approvals & Session Trust
+
+    public func endorseCurrentSession(store: AppStore) async {
+        guard let api = store.api, let sid = sessionId else { return }
+        HapticsEngine.button(store.prefs, style: .medium)
+        do {
+            _ = try await api.endorseSession(id: sid, source: "ios_owner_tap")
+            ifcInteg = "owner_endorsed"
+            store.showToast("已信任当前对话，助手可正常执行文件与维护操作")
+        } catch {
+            store.showToast(error.localizedDescription, isError: true)
+        }
+    }
 
     public func approveOutbox(_ item: OutboxItemDTO, allowSession: Bool, store: AppStore) async {
         guard let api = store.api else { return }
         HapticsEngine.button(store.prefs, style: .medium)
         do {
-            _ = try await api.approveOutbox(id: item.id, allowSession: allowSession)
-            updateOutboxStatus(id: item.id, newStatus: "committed")
+            let res = try await api.approveOutbox(id: item.id, allowSession: allowSession)
+            let summary = res.objectValue?["item"]?.objectValue?["result_summary"]?.stringValue
+                ?? res.objectValue?["result_summary"]?.stringValue
+            let status = res.objectValue?["item"]?.objectValue?["status"]?.stringValue ?? "committed"
+            updateOutboxStatus(state: activeState, id: item.id, newStatus: status, resultSummary: summary)
             store.showToast(allowSession ? "已执行，本对话同类操作将直接放行" : "已批准并执行")
             await store.refreshOutboxOnly()
             if let sid = sessionId, let grants = try? await api.getSessionGrants(id: sid) {
@@ -1050,7 +1102,7 @@ public final class ChatViewModel {
         HapticsEngine.button(store.prefs, style: .light)
         do {
             try await api.rejectOutbox(id: item.id)
-            updateOutboxStatus(id: item.id, newStatus: "rejected")
+            updateOutboxStatus(state: activeState, id: item.id, newStatus: "rejected")
             store.showToast("已拒绝该操作")
             await store.refreshOutboxOnly()
         } catch {
@@ -1058,10 +1110,13 @@ public final class ChatViewModel {
         }
     }
 
-    private func updateOutboxStatus(id: String, newStatus: String) {
-        for mIdx in messages.indices {
-            if let oIdx = messages[mIdx].outboxItems.firstIndex(where: { $0.id == id }) {
-                messages[mIdx].outboxItems[oIdx].status = newStatus
+    private func updateOutboxStatus(state: ConversationState, id: String, newStatus: String, resultSummary: String? = nil) {
+        for mIdx in state.messages.indices {
+            if let oIdx = state.messages[mIdx].outboxItems.firstIndex(where: { $0.id == id }) {
+                state.messages[mIdx].outboxItems[oIdx].status = newStatus
+                if let resultSummary, !resultSummary.isEmpty {
+                    state.messages[mIdx].outboxItems[oIdx].resultSummary = resultSummary
+                }
             }
         }
     }
@@ -1122,6 +1177,7 @@ public final class ChatViewModel {
         case "fs_delete": return "删除文件"
         case "vps_verify": return "健康校验"
         case "vps_status": return "查看状态"
+        case "outbox_status": return "查询审批状态"
         case "memory_get": return "读取记忆"
         case "memory_put": return "更新记忆"
         default: return raw

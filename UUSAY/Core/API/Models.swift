@@ -447,6 +447,7 @@ public struct SessionDetail: Sendable, Codable {
     public let messages: [ChatMessageDTO]
     public let forkedFrom: String?
     public let subagentRuns: [JSONValue]
+    public let ifcInteg: String?
 
     enum CodingKeys: String, CodingKey {
         case id, title, messages
@@ -454,6 +455,8 @@ public struct SessionDetail: Sendable, Codable {
         case updatedAt = "updated_at"
         case forkedFrom = "forked_from"
         case subagentRuns = "subagent_runs"
+        case ifcContext = "ifc_context"
+        case ifcInteg = "ifc_integ"
     }
 
     public init(from decoder: Decoder) throws {
@@ -465,6 +468,26 @@ public struct SessionDetail: Sendable, Codable {
         messages = (try? c.decode([ChatMessageDTO].self, forKey: .messages)) ?? []
         forkedFrom = try? c.decode(String.self, forKey: .forkedFrom)
         subagentRuns = (try? c.decode([JSONValue].self, forKey: .subagentRuns)) ?? []
+        if let direct = try? c.decode(String.self, forKey: .ifcInteg), !direct.isEmpty {
+            ifcInteg = direct
+        } else if let ctx = try? c.decode(JSONValue.self, forKey: .ifcContext),
+                  let integ = ctx.objectValue?["label"]?.objectValue?["integ"]?.stringValue {
+            ifcInteg = integ
+        } else {
+            ifcInteg = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(messages, forKey: .messages)
+        try c.encodeIfPresent(forkedFrom, forKey: .forkedFrom)
+        try c.encode(subagentRuns, forKey: .subagentRuns)
+        try c.encodeIfPresent(ifcInteg, forKey: .ifcInteg)
     }
 }
 
@@ -601,8 +624,12 @@ public struct OutboxItemDTO: Sendable, Codable, Identifiable, Equatable {
     public let reason: String
     public let diffPreview: String
     public var status: String
-    public let resultSummary: String
+    public var resultSummary: String
     public let backupId: String?
+    public let classificationReason: String?
+    public let expiresAt: UInt64?
+    public let duplicateHits: Int?
+    public let settledAt: UInt64?
 
     enum CodingKeys: String, CodingKey {
         case id, tool, args, domain, reason, status
@@ -613,6 +640,10 @@ public struct OutboxItemDTO: Sendable, Codable, Identifiable, Equatable {
         case diffPreview = "diff_preview"
         case resultSummary = "result_summary"
         case backupId = "backup_id"
+        case classificationReason = "classification_reason"
+        case expiresAt = "expires_at"
+        case duplicateHits = "duplicate_hits"
+        case settledAt = "settled_at"
     }
 
     public init(from decoder: Decoder) throws {
@@ -630,6 +661,10 @@ public struct OutboxItemDTO: Sendable, Codable, Identifiable, Equatable {
         status = (try? c.decode(String.self, forKey: .status)) ?? "pending"
         resultSummary = (try? c.decode(String.self, forKey: .resultSummary)) ?? ""
         backupId = try? c.decode(String.self, forKey: .backupId)
+        classificationReason = try? c.decode(String.self, forKey: .classificationReason)
+        expiresAt = try? c.decode(UInt64.self, forKey: .expiresAt)
+        duplicateHits = try? c.decode(Int.self, forKey: .duplicateHits)
+        settledAt = try? c.decode(UInt64.self, forKey: .settledAt)
     }
 
     public var isPending: Bool { status == "pending" }
@@ -649,6 +684,7 @@ public struct OutboxItemDTO: Sendable, Codable, Identifiable, Equatable {
         case "approved": return "已批准"
         case "committed": return "已执行"
         case "rejected": return "已拒绝"
+        case "expired": return "已过期"
         case "failed": return "执行失败"
         case "unknown": return "待对账"
         case "rolled_back": return "已撤销"

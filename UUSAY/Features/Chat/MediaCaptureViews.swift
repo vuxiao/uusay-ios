@@ -264,8 +264,8 @@ final class CameraHalfController: NSObject, ObservableObject, AVCapturePhotoCapt
         let completion = captureCompletion
         captureCompletion = nil
         let jpeg: Data?
-        if let data = photo.fileDataRepresentation(), let image = UIImage(data: data) {
-            jpeg = image.uusayJPEGData(quality: 0.86)
+        if error == nil, let data = photo.fileDataRepresentation(), let image = UIImage(data: data) {
+            jpeg = image.uusayJPEGData(maxDimension: 1600, quality: 0.78)
         } else {
             jpeg = nil
         }

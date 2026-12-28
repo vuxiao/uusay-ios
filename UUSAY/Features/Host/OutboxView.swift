@@ -39,6 +39,17 @@ public struct OutboxView: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+                            if let reason = item.classificationReason, !reason.isEmpty {
+                                Text("判定依据：\(reason)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !item.resultSummary.isEmpty {
+                                Text(item.resultSummary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(3)
+                            }
                             if item.status == "committed" && item.isReversible {
                                 Button("撤销这次操作") {
                                     pendingRollback = item

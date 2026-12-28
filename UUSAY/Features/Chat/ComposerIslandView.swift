@@ -673,7 +673,9 @@ public struct ComposerIslandView: View {
                     failed += 1
                     continue
                 }
-                let data = UIImage(data: raw)?.uusayJPEGData() ?? raw
+                let data = await Task.detached(priority: .userInitiated) {
+                    UIImage(data: raw)?.uusayJPEGData(maxDimension: 1600, quality: 0.78) ?? raw
+                }.value
                 let name = "img_\(Int(Date().timeIntervalSince1970))_\(index)_\(Int.random(in: 100...999)).jpg"
                 attachments.append(PendingAttachment(filename: name, data: data, isImage: true, mimeType: "image/jpeg"))
             }
@@ -702,28 +704,34 @@ public struct ComposerIslandView: View {
                 for url in urls {
                     // asCopy: true hands us a private copy inside the app sandbox.
                     // No security-scoped bookmark or provider permission is needed.
-                    let raw = await Task.detached(priority: .userInitiated) {
-                        try? Data(contentsOf: url, options: .mappedIfSafe)
-                    }.value
-                    guard let raw, !raw.isEmpty else {
-                        failed += 1
-                        continue
-                    }
                     let ext = url.pathExtension.lowercased()
                     let contentType = UTType(filenameExtension: ext)
                     let isImg = contentType?.conforms(to: .image) ?? false
-                    if isImg, let jpeg = UIImage(data: raw)?.uusayJPEGData() {
+                    let processed: (data: Data, convertedToJpeg: Bool)? = await Task.detached(priority: .userInitiated) {
+                        guard let raw = try? Data(contentsOf: url, options: .mappedIfSafe), !raw.isEmpty else {
+                            return nil
+                        }
+                        if isImg, let jpeg = UIImage(data: raw)?.uusayJPEGData(maxDimension: 1600, quality: 0.78) {
+                            return (jpeg, true)
+                        }
+                        return (raw, false)
+                    }.value
+                    guard let processed else {
+                        failed += 1
+                        continue
+                    }
+                    if processed.convertedToJpeg {
                         let base = url.deletingPathExtension().lastPathComponent
                         attachments.append(PendingAttachment(
                             filename: "\(base).jpg",
-                            data: jpeg,
+                            data: processed.data,
                             isImage: true,
                             mimeType: "image/jpeg"
                         ))
                     } else {
                         attachments.append(PendingAttachment(
                             filename: url.lastPathComponent,
-                            data: raw,
+                            data: processed.data,
                             isImage: isImg,
                             mimeType: contentType?.preferredMIMEType ?? "application/octet-stream"
                         ))

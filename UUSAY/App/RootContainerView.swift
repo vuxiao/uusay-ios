@@ -58,86 +58,57 @@ public struct RootContainerView: View {
         let isSidebarOpen = store.isSidebarOpen
         let currentDragOffset = dragOffset
 
-        ZStack {
-            UUSAYTheme.surfaceBackground(scheme)
-                .ignoresSafeArea()
+        GeometryReader { geo in
+            let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
+            let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
+            let drawerActive = progress > 0.001
+            let recede = 1 - progress
+            let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
 
-            // Static full-height sidebar canvas underneath. It never floats or
-            // scales as a card; the main workspace is what gets pushed aside.
-            GeometryReader { geo in
-                let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
-                let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
+            ZStack {
+                UUSAYTheme.surfaceBackground(scheme)
+                    .ignoresSafeArea()
 
-                // Sidebar is the deeper card: fully flat when open, and as the
-                // workspace is pulled back over it, it shrinks toward its trailing
-                // edge and gains rounded corners — a lightweight "stacked cards"
-                // illusion with the workspace always riding on top.
-                let recede = 1 - progress
-                CommandSidebarView()
-                    .frame(width: sidebarWidth, height: geo.size.height)
-                    .clipShape(
-                        RoundedRectangle(cornerRadius: 44 * recede, style: .continuous)
-                    )
-                    .scaleEffect(0.90 + 0.10 * progress, anchor: .trailing)
-                    .offset(x: -sidebarWidth * 0.035 * recede)
-                    .shadow(
-                        color: .black.opacity((scheme == .dark ? 0.45 : 0.12) * recede),
-                        radius: 26,
-                        x: 8,
-                        y: 10
-                    )
-                    .allowsHitTesting(progress > 0.15 && !store.isSidebarSearchActive)
-                    .accessibilityHidden(progress < 0.99)
-            }
+                // Sidebar canvas underneath (zero shadow/clip overhead while fully closed).
+                if drawerActive {
+                    CommandSidebarView()
+                        .frame(width: sidebarWidth, height: geo.size.height)
+                        .clipShape(
+                            RoundedRectangle(cornerRadius: 36 * recede, style: .continuous)
+                        )
+                        .scaleEffect(0.92 + 0.08 * progress, anchor: .trailing)
+                        .offset(x: -sidebarWidth * 0.03 * recede)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .allowsHitTesting(progress > 0.15 && !store.isSidebarSearchActive)
+                        .accessibilityHidden(progress < 0.99)
+                }
 
-            // Full-height rounded card silhouette. The workspace is translated to
-            // the right as a whole; its Liquid Glass descendants cannot be clipped
-            // (clipping kills backdrop sampling), so this sibling paints the card
-            // body + corner masking outside the rounded silhouette instead.
-            GeometryReader { fullGeo in
-                let sidebarWidth = Self.sidebarWidth(for: fullGeo.size.width)
-                let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
-                let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
+                // Single lightweight shadow silhouette only while drawer is moving/open.
+                if drawerActive {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(UUSAYTheme.surfaceBackground(scheme))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .shadow(
+                            color: .black.opacity((scheme == .dark ? 0.42 : 0.14) * progress),
+                            radius: 20,
+                            x: -8,
+                            y: 0
+                        )
+                        .offset(x: progress * sidebarWidth)
+                        .ignoresSafeArea(.container, edges: .all)
+                        .allowsHitTesting(false)
+                }
 
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(UUSAYTheme.surfaceBackground(scheme))
-                    .frame(width: fullGeo.size.width, height: fullGeo.size.height)
-                    .shadow(
-                        color: .black.opacity((scheme == .dark ? 0.55 : 0.19) * progress),
-                        radius: 28,
-                        x: -12,
-                        y: 0
-                    )
-                    .shadow(
-                        color: .black.opacity((scheme == .dark ? 0.32 : 0.075) * progress),
-                        radius: 56,
-                        x: -6,
-                        y: 0
-                    )
-                    .offset(x: progress * sidebarWidth)
-            }
-            .ignoresSafeArea(.container, edges: .all)
-            .allowsHitTesting(false)
-
-            // Active workspace: pushed right with the drawer progress, no scale,
-            // no clipping ancestor (so Liquid Glass keeps sampling).
-            GeometryReader { geo in
-                let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
-                let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
-                let cardTranslateX = progress * sidebarWidth
-
+                // Active workspace: pushed right with drawer progress, no clipping ancestor.
                 NavigationStack(path: $appStore.path) {
                     activeWorkspaceRoot
                         .uusayNavigationDestinations()
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
                 .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
-                // Keep the chat workspace on a fixed full-screen canvas while the
-                // keyboard is up; ChatScreen lifts only the composer itself, so the
-                // top bar and message canvas never inherit a moving safe area.
                 .ignoresSafeArea(.keyboard, edges: store.activeTab == .chat ? .bottom : [])
                 .overlay {
-                    if progress > 0.01 {
+                    if drawerActive {
                         Color.clear
                             .contentShape(Rectangle())
                             .onTapGesture {
@@ -145,97 +116,61 @@ public struct RootContainerView: View {
                             }
                     }
                 }
-                .offset(x: cardTranslateX)
-                .gesture(drawerDrag(sidebarWidth: sidebarWidth))
-            }
-
-            // Corner finish above the workspace: paints only the four little
-            // corner regions outside the rounded card with the sidebar canvas
-            // color, plus one hairline edge while the drawer is engaged. This is
-            // valid even while moving and leaves no residue at progress == 0.
-            GeometryReader { fullGeo in
-                let sidebarWidth = Self.sidebarWidth(for: fullGeo.size.width)
-                let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
-                let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
-
-                // Cover the square workspace corners with the canvas colour AND
-                // replay the card's soft shadow inside those corner wedges. A flat
-                // white bite erased the shadow too, so the card still read as a
-                // square white block; repainting the rounded-rect shadow clipped to
-                // the bite makes the corner genuinely look rounded.
-                let bite = DrawerCornerBiteShape(radius: radius)
-                ZStack {
-                    bite
-                        .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
-
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(UUSAYTheme.surfaceBackground(scheme))
-                        .shadow(
-                            color: .black.opacity((scheme == .dark ? 0.55 : 0.19) * progress),
-                            radius: 28,
-                            x: -12,
-                            y: 0
-                        )
-                        .shadow(
-                            color: .black.opacity((scheme == .dark ? 0.32 : 0.075) * progress),
-                            radius: 56,
-                            x: -6,
-                            y: 0
-                        )
-                }
-                .frame(width: fullGeo.size.width, height: fullGeo.size.height)
-                .compositingGroup()
-                // Even-odd is essential: the default non-zero fill would treat the
-                // inner rounded rect as part of the clip and paint the whole card
-                // with the flat canvas overlay, hiding the workspace peek.
-                .clipShape(bite, style: FillStyle(eoFill: true))
                 .offset(x: progress * sidebarWidth)
-                .opacity(progress)
-            }
-            .ignoresSafeArea(.container, edges: .all)
-            .allowsHitTesting(false)
+                .gesture(drawerDrag(sidebarWidth: sidebarWidth))
 
-            // Full-width Liquid Glass Search Overlay (keeps peeking right workspace completely still!)
-            if store.isSidebarSearchActive {
-                SidebarSearchOverlay()
-                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
-                    .zIndex(35)
-            }
-
-            // Dynamic-Island-safe Top Toast Banner
-            if let toast = store.toast {
-                VStack {
-                    ToastBannerView(toast: toast)
-                        .padding(.top, UUSAYSize.control + UUSAYSpacing.xs * 2)
-                    Spacer()
+                // Lightweight corner wedge mask only while open/dragging (zero offscreen compositingGroup!).
+                if drawerActive {
+                    DrawerCornerBiteShape(radius: radius)
+                        .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .offset(x: progress * sidebarWidth)
+                        .ignoresSafeArea(.container, edges: .all)
+                        .allowsHitTesting(false)
                 }
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .zIndex(50)
-                .allowsHitTesting(false)
-            }
 
-            // Face ID / Passcode Lock Cover
-            if store.isLocked && store.isConnected {
-                VStack(spacing: 20) {
-                    UUSAYPrismMark(size: 72, accent: store.prefs.accentTheme.color)
-                    Text("UUSAY 已锁定")
-                        .font(.title3.weight(.semibold))
-                    Button {
-                        Task { await store.unlockWithBiometrics() }
-                    } label: {
-                        Label("验证身份解锁", systemImage: "faceid")
-                            .font(.body.weight(.semibold))
-                            .padding(.horizontal, 24)
-                            .padding(.vertical, 12)
-                            .background(Capsule().fill(store.prefs.accentTheme.color))
-                            .foregroundStyle(.white)
+                // Full-width Liquid Glass Search Overlay (keeps peeking right workspace completely still!)
+                if store.isSidebarSearchActive {
+                    SidebarSearchOverlay()
+                        .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                        .zIndex(35)
+                }
+
+                // Dynamic-Island-safe Top Toast Banner
+                if let toast = store.toast {
+                    VStack {
+                        ToastBannerView(toast: toast)
+                            .padding(.top, UUSAYSize.control + UUSAYSpacing.xs * 2)
+                        Spacer()
                     }
-                    .buttonStyle(.plain)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(50)
+                    .allowsHitTesting(false)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
-                .zIndex(100)
-                .task { await store.unlockWithBiometrics() }
+
+                // Face ID / Passcode Lock Cover
+                if store.isLocked && store.isConnected {
+                    VStack(spacing: 20) {
+                        UUSAYPrismMark(size: 72, accent: store.prefs.accentTheme.color)
+                        Text("UUSAY 已锁定")
+                            .font(.title3.weight(.semibold))
+                        Button {
+                            Task { await store.unlockWithBiometrics() }
+                        } label: {
+                            Label("验证身份解锁", systemImage: "faceid")
+                                .font(.body.weight(.semibold))
+                                .padding(.horizontal, 24)
+                                .padding(.vertical, 12)
+                                .background(Capsule().fill(store.prefs.accentTheme.color))
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
+                    .zIndex(100)
+                    .task { await store.unlockWithBiometrics() }
+                }
             }
         }
         // Keep the entire drawer/workspace canvas geometrically fixed while the

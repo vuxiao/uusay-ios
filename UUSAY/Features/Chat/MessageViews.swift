@@ -76,6 +76,26 @@ public struct MessageRowView: View {
         )
 
         return VStack(alignment: .trailing, spacing: 6) {
+            if !message.attachedThumbnails.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(message.attachedThumbnails.enumerated()), id: \.offset) { _, data in
+                            if let uiImg = UIImage(data: data) {
+                                Image(uiImage: uiImg)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 96, height: 96)
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .strokeBorder(UUSAYTheme.cardStroke(scheme), lineWidth: 0.75)
+                                    )
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
             if !message.attachedFilenames.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -468,6 +488,19 @@ public struct InlineApprovalCardView: View {
                 .font(.footnote)
                 .foregroundStyle(.primary)
 
+            if let detail = item.classificationReason, !detail.isEmpty {
+                Text("内核判定：\(detail)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            if !item.isPending, !item.resultSummary.isEmpty {
+                Text(item.resultSummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+            }
+
             if !item.diffPreview.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(item.diffPreview)
@@ -520,6 +553,19 @@ public struct InlineApprovalCardView: View {
                             .background(Capsule().fill(Color.red.opacity(0.12)))
                             .foregroundStyle(.red)
                             .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                if item.reason.contains("untrusted"), store.chat.sessionId != nil {
+                    Button {
+                        Task { await store.chat.endorseCurrentSession(store: store) }
+                    } label: {
+                        Label("信任当前对话（解除低信任锁定）", systemImage: "checkmark.seal")
+                            .font(.caption.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 38)
+                            .background(Capsule().fill(UUSAYTheme.subtleFill(scheme)))
+                            .foregroundStyle(store.prefs.accentTheme.color)
                     }
                     .buttonStyle(.plain)
                 }

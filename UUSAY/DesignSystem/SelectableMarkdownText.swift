@@ -3,7 +3,14 @@ import UIKit
 
 // MARK: - CJK-Safe Inline Markdown Renderer
 
+@MainActor
 public enum MarkdownInlineRenderer {
+    private static let cache: NSCache<NSString, NSAttributedString> = {
+        let c = NSCache<NSString, NSAttributedString>()
+        c.countLimit = 256
+        return c
+    }()
+
     public static func attributedString(
         from raw: String,
         fontSize: CGFloat,
@@ -14,6 +21,19 @@ public enum MarkdownInlineRenderer {
         baseWeight: UIFont.Weight = .regular,
         lineSpacing: CGFloat = 4
     ) -> NSAttributedString {
+        var ar: CGFloat = 0, ag: CGFloat = 0, ab: CGFloat = 0, tr: CGFloat = 0, tg: CGFloat = 0, tb: CGFloat = 0
+        accentColor.resolvedColor(with: .current).getRed(&ar, green: &ag, blue: &ab, alpha: nil)
+        let resolvedText = textColor.resolvedColor(with: .current)
+        if !resolvedText.getRed(&tr, green: &tg, blue: &tb, alpha: nil) {
+            var w: CGFloat = 0
+            resolvedText.getWhite(&w, alpha: nil)
+            tr = w; tg = w; tb = w
+        }
+        let styleKey = UITraitCollection.current.userInterfaceStyle.rawValue
+        let cacheKey = "\(styleKey)|\(Int(tr * 255))|\(Int(tg * 255))|\(Int(tb * 255))|\(fontSize)|\(baseWeight.rawValue)|\(lineSpacing)|\(Int(ar * 255))|\(Int(ag * 255))|\(Int(ab * 255))|\(raw)" as NSString
+        if raw.count <= 8000, let cached = cache.object(forKey: cacheKey) {
+            return cached
+        }
         let result = NSMutableAttributedString()
         let baseFont = UIFont.systemFont(ofSize: fontSize, weight: baseWeight)
         let boldFont = UIFont.systemFont(ofSize: fontSize, weight: .semibold)
@@ -177,6 +197,9 @@ public enum MarkdownInlineRenderer {
         let para = NSMutableParagraphStyle()
         para.lineSpacing = lineSpacing
         result.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: result.length))
+        if raw.count <= 8000 {
+            cache.setObject(result, forKey: cacheKey)
+        }
         return result
     }
 }
