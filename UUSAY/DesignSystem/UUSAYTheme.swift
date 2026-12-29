@@ -44,7 +44,7 @@ public enum UUSAYRadius {
 public enum UUSAYMotion {
     public static let quick: Animation = .snappy(duration: 0.22, extraBounce: 0.0)
     public static let standard: Animation = .snappy(duration: 0.28, extraBounce: 0.02)
-    public static let reveal: Animation = .spring(response: 0.36, dampingFraction: 0.88)
+    public static let reveal: Animation = .spring(response: 0.36, dampingFraction: 0.86)
 }
 
 public enum UUSAYTheme {
@@ -56,7 +56,7 @@ public enum UUSAYTheme {
     public static let cardCornerRadius: CGFloat = UUSAYRadius.lg
     public static let popoverCornerRadius: CGFloat = UUSAYRadius.lg
     public static let sheetCornerRadius: CGFloat = UUSAYRadius.xxl
-    public static let drawerCardRadius: CGFloat = 54
+    public static let drawerCardRadius: CGFloat = 55
     public static let screenSideMargin: CGFloat = UUSAYSpacing.md
     public static let minTouchTarget: CGFloat = UUSAYSize.control
 

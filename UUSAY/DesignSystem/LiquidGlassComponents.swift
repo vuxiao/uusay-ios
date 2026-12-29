@@ -472,6 +472,67 @@ public struct BottomPermissionAura: View {
     }
 }
 
+// MARK: - Progressive Optical Edge Blur (zero hard seam, respects Reduce Transparency)
+
+public struct ProgressiveEdgeMist: View {
+    public let edge: VerticalEdge
+    public let height: CGFloat
+    public var intensity: CGFloat = 1.0
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    public init(edge: VerticalEdge, height: CGFloat, intensity: CGFloat = 1.0) {
+        self.edge = edge
+        self.height = height
+        self.intensity = intensity
+    }
+
+    public var body: some View {
+        let surface = UUSAYTheme.surfaceBackground(scheme)
+        let startPoint: UnitPoint = edge == .top ? .top : .bottom
+        let endPoint: UnitPoint = edge == .top ? .bottom : .top
+        let clamped = max(0, min(1, intensity))
+
+        ZStack {
+            if !reduceTransparency {
+                Rectangle()
+                    .fill(.regularMaterial)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black, location: 0.0),
+                                .init(color: .black.opacity(0.92), location: 0.34),
+                                .init(color: .black.opacity(0.62), location: 0.58),
+                                .init(color: .black.opacity(0.24), location: 0.80),
+                                .init(color: .clear, location: 1.0),
+                            ],
+                            startPoint: startPoint,
+                            endPoint: endPoint
+                        )
+                    )
+            }
+
+            LinearGradient(
+                stops: [
+                    .init(color: surface.opacity(reduceTransparency ? 0.98 : 0.90), location: 0.0),
+                    .init(color: surface.opacity(reduceTransparency ? 0.94 : 0.72), location: 0.36),
+                    .init(color: surface.opacity(reduceTransparency ? 0.70 : 0.36), location: 0.64),
+                    .init(color: surface.opacity(0.10), location: 0.86),
+                    .init(color: surface.opacity(0.0), location: 1.0),
+                ],
+                startPoint: startPoint,
+                endPoint: endPoint
+            )
+        }
+        .frame(height: max(0, height))
+        .frame(maxWidth: .infinity)
+        .opacity(clamped)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: - Breathing Thinking Dots
 
 public struct BreathingDotsView: View {

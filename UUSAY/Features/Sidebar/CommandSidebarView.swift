@@ -1,5 +1,10 @@
 import SwiftUI
 
+private struct SidebarScrollMetrics: Equatable {
+    let topOffset: CGFloat
+    let bottomRemaining: CGFloat
+}
+
 public struct CommandSidebarView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
@@ -7,10 +12,36 @@ public struct CommandSidebarView: View {
     @State private var renameTarget: SessionSummary?
     @State private var renameText = ""
     @State private var deleteTarget: SessionSummary?
+    @State private var windowTopInset: CGFloat = WindowTopInsetProbe.current()
+    @State private var windowBottomInset: CGFloat = WindowTopInsetProbe.currentBottom()
+    @State private var topBlurOpacity: CGFloat = 0
+    @State private var bottomBlurOpacity: CGFloat = 0
+    @State private var scrollPhase: ScrollPhase = .idle
+    @State private var pullArmed = false
+    @State private var pullProgress: CGFloat = 0
+    @State private var isHeaderRefreshing = false
+    @State private var refreshStartDate: Date = .now
+    @State private var refreshTask: Task<Void, Never>?
     private let floatingCard: Bool
 
     public init(floatingCard: Bool = false) {
         self.floatingCard = floatingCard
+    }
+
+    private var topSafePadding: CGFloat {
+        floatingCard ? 0 : windowTopInset
+    }
+
+    private var bottomSafePadding: CGFloat {
+        floatingCard ? UUSAYSpacing.xs : max(windowBottomInset, UUSAYSpacing.xs)
+    }
+
+    private var headerBarHeight: CGFloat {
+        UUSAYSize.control + UUSAYSpacing.xs * 2
+    }
+
+    private var dockBarHeight: CGFloat {
+        UUSAYSize.control + UUSAYSpacing.xxs + UUSAYSpacing.xs
     }
 
     private var allSessions: [SessionSummary] {
@@ -168,17 +199,57 @@ public struct CommandSidebarView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 16)
             }
+            .contentMargins(.top, topSafePadding + headerBarHeight, for: .scrollContent)
+            .contentMargins(.bottom, bottomSafePadding + dockBarHeight, for: .scrollContent)
+            .ignoresSafeArea(.container, edges: .vertical)
             .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.always, axes: .vertical)
             .scrollEdgeEffectStyle(.soft, for: .all)
-            .refreshable {
-                await store.refreshAll()
+            .onScrollGeometryChange(for: SidebarScrollMetrics.self) { geo in
+                SidebarScrollMetrics(
+                    topOffset: geo.contentOffset.y + geo.contentInsets.top,
+                    bottomRemaining: max(0, geo.contentSize.height - geo.visibleRect.maxY)
+                )
+            } action: { _, metrics in
+                handleScrollMetrics(metrics)
             }
-            .safeAreaBar(edge: .top) {
-                sidebarHeader
+            .onScrollPhaseChange { oldPhase, newPhase in
+                handleScrollPhaseChange(from: oldPhase, to: newPhase)
             }
-            .safeAreaBar(edge: .bottom) {
-                sidebarDock
+            .overlay(alignment: .top) {
+                ZStack(alignment: .top) {
+                    ProgressiveEdgeMist(
+                        edge: .top,
+                        height: topSafePadding + headerBarHeight + 26,
+                        intensity: topBlurOpacity
+                    )
+                    sidebarHeader
+                        .padding(.top, topSafePadding)
+                }
+                .ignoresSafeArea(.container, edges: .top)
             }
+            .overlay(alignment: .bottom) {
+                ZStack(alignment: .bottom) {
+                    ProgressiveEdgeMist(
+                        edge: .bottom,
+                        height: bottomSafePadding + dockBarHeight + 26,
+                        intensity: bottomBlurOpacity
+                    )
+                    sidebarDock
+                        .padding(.bottom, bottomSafePadding)
+                }
+                .ignoresSafeArea(.container, edges: .bottom)
+            }
+        }
+        .background(
+            WindowSafeAreaProbe { top, bottom in
+                if top > windowTopInset { windowTopInset = top }
+                if bottom > windowBottomInset { windowBottomInset = bottom }
+            }
+        )
+        .onDisappear {
+            refreshTask?.cancel()
+            refreshTask = nil
         }
         .confirmationDialog(
             "删除「\(deleteTarget.map { store.prefs.displayTitle(for: $0) } ?? "")」？",
@@ -217,15 +288,81 @@ public struct CommandSidebarView: View {
         }
     }
 
-    // MARK: - Sidebar Chrome (native safe-area insets, no bespoke blur sheets)
+    // MARK: - Progressive Blur & Custom Pull-to-Refresh
+
+    private func handleScrollMetrics(_ metrics: SidebarScrollMetrics) {
+        let nextTop = min(1, max(0, metrics.topOffset / 20))
+        if abs(nextTop - topBlurOpacity) > 0.015 || ((nextTop == 0 || nextTop == 1) && nextTop != topBlurOpacity) {
+            topBlurOpacity = nextTop
+        }
+
+        let nextBottom = min(1, max(0, metrics.bottomRemaining / 20))
+        if abs(nextBottom - bottomBlurOpacity) > 0.015 || ((nextBottom == 0 || nextBottom == 1) && nextBottom != bottomBlurOpacity) {
+            bottomBlurOpacity = nextBottom
+        }
+
+        guard !isHeaderRefreshing, scrollPhase == .interacting else { return }
+        let pullDown = max(0, -metrics.topOffset)
+        let nextPull = min(1, max(0, (pullDown - 8) / 56))
+        if abs(nextPull - pullProgress) > 0.02 || ((nextPull == 0 || nextPull == 1) && nextPull != pullProgress) {
+            pullProgress = nextPull
+        }
+        if pullDown >= 64, !pullArmed {
+            pullArmed = true
+            HapticsEngine.button(store.prefs, style: .light)
+        } else if pullDown < 44, pullArmed {
+            pullArmed = false
+        }
+    }
+
+    private func handleScrollPhaseChange(from oldPhase: ScrollPhase, to newPhase: ScrollPhase) {
+        scrollPhase = newPhase
+        let released = (oldPhase == .interacting || oldPhase == .tracking)
+            && (newPhase == .decelerating || newPhase == .idle)
+        guard released else { return }
+
+        if pullArmed, !isHeaderRefreshing {
+            pullArmed = false
+            pullProgress = 0
+            triggerHeaderRefresh()
+        } else if !isHeaderRefreshing, pullProgress > 0 {
+            withAnimation(.easeOut(duration: 0.2)) {
+                pullProgress = 0
+            }
+        }
+    }
+
+    private func triggerHeaderRefresh() {
+        refreshTask?.cancel()
+        refreshStartDate = .now
+        withAnimation(.easeInOut(duration: 0.18)) {
+            isHeaderRefreshing = true
+        }
+        refreshTask = Task { @MainActor in
+            async let refresh: Void = store.refreshAll()
+            async let minSweep: Void = {
+                try? await Task.sleep(for: .milliseconds(1050))
+            }()
+            _ = await (refresh, minSweep)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                isHeaderRefreshing = false
+            }
+            refreshTask = nil
+        }
+    }
+
+    // MARK: - Sidebar Chrome (full-bleed progressive optical mist + brand shimmer refresh)
 
     private var sidebarHeader: some View {
         HStack(spacing: UUSAYSpacing.sm) {
             UUSAYPrismMark(size: 28, accent: store.prefs.accentTheme.color)
-            Text("UUSAY")
-                .font(.title2.weight(.bold))
-                .tracking(-0.2)
-                .foregroundStyle(.primary)
+            SidebarBrandTitle(
+                isRefreshing: isHeaderRefreshing,
+                pullProgress: pullProgress,
+                startDate: refreshStartDate,
+                accent: store.prefs.accentTheme.color
+            )
             Spacer(minLength: UUSAYSpacing.xs)
             Button {
                 HapticsEngine.button(store.prefs, style: .light)
@@ -422,6 +559,77 @@ public struct CommandSidebarView: View {
                     Capsule()
                         .strokeBorder(UUSAYTheme.cardStroke(scheme), lineWidth: 0.75)
                 )
+        }
+    }
+}
+
+// MARK: - Bespoke Brand Shimmer Refresh (replaces stock UIRefreshControl spinner)
+
+private struct SidebarBrandTitle: View {
+    let isRefreshing: Bool
+    let pullProgress: CGFloat
+    let startDate: Date
+    let accent: Color
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var titleText: some View {
+        Text("UUSAY")
+            .font(.title2.weight(.bold))
+            .tracking(-0.2)
+    }
+
+    var body: some View {
+        if isRefreshing {
+            if reduceMotion {
+                TimelineView(.animation(minimumInterval: 1.0 / 12.0)) { timeline in
+                    let t = timeline.date.timeIntervalSince(startDate)
+                    let wave = 0.5 + 0.5 * sin(t * 5.0)
+                    titleText
+                        .foregroundStyle(Color.primary.opacity(0.50 + 0.50 * wave))
+                }
+            } else {
+                TimelineView(.animation) { timeline in
+                    let elapsed = max(0, timeline.date.timeIntervalSince(startDate))
+                    let cycle = (elapsed / 1.05).truncatingRemainder(dividingBy: 1.0)
+                    let head = -0.45 + cycle * 1.90
+                    titleText
+                        .foregroundStyle(Color.primary.opacity(scheme == .dark ? 0.34 : 0.26))
+                        .overlay {
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: accent.opacity(0.65), location: 0.30),
+                                    .init(color: .primary, location: 0.50),
+                                    .init(color: accent.opacity(0.65), location: 0.70),
+                                    .init(color: .clear, location: 1.0),
+                                ],
+                                startPoint: UnitPoint(x: head - 0.42, y: 0.5),
+                                endPoint: UnitPoint(x: head + 0.42, y: 0.5)
+                            )
+                            .mask(titleText)
+                        }
+                }
+            }
+        } else if pullProgress > 0.01 {
+            let clamped = min(1, max(0, pullProgress))
+            titleText
+                .foregroundStyle(Color.primary.opacity(scheme == .dark ? 0.34 : 0.28))
+                .overlay {
+                    GeometryReader { geo in
+                        titleText
+                            .foregroundStyle(clamped >= 0.99 ? accent : Color.primary)
+                            .mask(alignment: .leading) {
+                                Rectangle()
+                                    .frame(width: geo.size.width * clamped)
+                            }
+                    }
+                    .allowsHitTesting(false)
+                }
+        } else {
+            titleText
+                .foregroundStyle(.primary)
         }
     }
 }

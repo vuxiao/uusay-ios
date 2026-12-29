@@ -10,23 +10,222 @@ private let chatBottomAnchorID = "uusay.chat.bottom.anchor"
 @MainActor
 @Observable
 final class ChatScrollModel {
-    var bottomDistance: CGFloat = 0
-    var composerGlobalFrame: CGRect = .zero
-    /// Single scroll authority: the live ScrollViewReader owns positioning via
-    /// one explicit bottom anchor. Mixing it with a `ScrollPosition` binding
-    /// caused competing scroll transactions to deadlock after repeated session
-    /// swaps, so edge tracking is intentionally left to `.defaultScrollAnchor`.
+    /// Quantized, low-frequency UI state so scroll ticks and keyboard frames
+    /// never rebuild ChatScreen or the message rows.
+    var showScrollToBottom: Bool = false
+    var orbComposerMinY: CGFloat = 0
+    var plusMenuFrame: CGRect = .zero
+    var emptyHeroLift: CGFloat = 0
+
+    @ObservationIgnored weak var scrollView: UIScrollView?
+    @ObservationIgnored var bottomDistance: CGFloat = 0
+    @ObservationIgnored var composerGlobalFrame: CGRect = .zero
+    @ObservationIgnored var currentKeyboardInset: CGFloat = 0
     @ObservationIgnored var scrollToBottomHandler: (() -> Void)?
 
-    func jumpToBottom(animated: Bool) {
-        let work = {
-            self.scrollToBottomHandler?()
-            self.bottomDistance = 0
+    @ObservationIgnored private var contentInsetObservation: NSKeyValueObservation?
+    @ObservationIgnored private var isSettingInset = false
+    @ObservationIgnored private var isJumpingToBottom = false
+    @ObservationIgnored private var settleTask: Task<Void, Never>?
+
+    func attach(scrollView sv: UIScrollView) {
+        if scrollView === sv { return }
+        contentInsetObservation?.invalidate()
+        scrollView = sv
+
+        // Guard against SwiftUI resetting contentInset.bottom to 0 during
+        // streaming layout passes while the keyboard is raised.
+        contentInsetObservation = sv.observe(\.contentInset, options: [.new]) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                self?.enforceKeyboardInsetIfNeeded()
+            }
         }
-        if animated {
-            withAnimation(UUSAYMotion.standard) { work() }
+        enforceKeyboardInsetIfNeeded()
+    }
+
+    private func enforceKeyboardInsetIfNeeded() {
+        guard !isSettingInset, let sv = scrollView else { return }
+        guard currentKeyboardInset > 0,
+              abs(sv.contentInset.bottom - currentKeyboardInset) > 0.5 else { return }
+        isSettingInset = true
+        sv.contentInset.bottom = currentKeyboardInset
+        sv.verticalScrollIndicatorInsets.bottom = currentKeyboardInset
+        isSettingInset = false
+    }
+
+    func updateBottomDistance(_ distance: CGFloat) {
+        bottomDistance = distance
+        if isJumpingToBottom {
+            if distance < 24 || scrollView?.isDragging == true {
+                isJumpingToBottom = false
+            } else {
+                return
+            }
+        }
+        if !showScrollToBottom && distance > 72 {
+            orbComposerMinY = composerGlobalFrame.minY
+            showScrollToBottom = true
+        } else if showScrollToBottom && distance < 24 {
+            showScrollToBottom = false
+        }
+    }
+
+    func updateComposerFrame(_ frame: CGRect, isPlusMenuOpen: Bool) {
+        composerGlobalFrame = frame
+        if showScrollToBottom && abs(frame.minY - orbComposerMinY) > 1 {
+            orbComposerMinY = frame.minY
+        }
+        if isPlusMenuOpen && frame != plusMenuFrame {
+            plusMenuFrame = frame
+        }
+    }
+
+    func applyKeyboardInset(
+        overlap: CGFloat,
+        windowBottomInset: CGFloat,
+        duration: Double,
+        curve: Int,
+        isChatEmpty: Bool
+    ) {
+        let lift = overlap > 1 ? max(0, overlap - windowBottomInset) + 10 : 0
+        // +18pt preemptively reserves the composer's 38 → 56pt expand delta in
+        // the same animation curve so nothing pops on Frame 1.
+        let extraScrollInset = overlap > 1 ? lift + 18 : 0
+
+        let targetHeroLift = isChatEmpty ? lift : 0
+        if abs(targetHeroLift - emptyHeroLift) > 0.5 {
+            if duration <= 0.001 {
+                emptyHeroLift = targetHeroLift
+            } else {
+                withAnimation(Self.swiftUIKeyboardAnimation(duration: duration, curve: curve)) {
+                    emptyHeroLift = targetHeroLift
+                }
+            }
+        }
+
+        let previousInset = currentKeyboardInset
+        currentKeyboardInset = extraScrollInset
+        guard abs(extraScrollInset - previousInset) > 0.5, let sv = scrollView else { return }
+
+        let opening = extraScrollInset > previousInset
+        let oldMaxY = bottomContentOffsetY(for: sv)
+        let wasNearBottom = (oldMaxY - sv.contentOffset.y) <= 44
+
+        let applyInsetAndOffset = {
+            self.isSettingInset = true
+            sv.contentInset.bottom = extraScrollInset
+            sv.verticalScrollIndicatorInsets.bottom = extraScrollInset
+            self.isSettingInset = false
+
+            let newMaxY = self.bottomContentOffsetY(for: sv)
+            if duration <= 0.001 {
+                if !sv.isTracking && sv.contentOffset.y > newMaxY {
+                    sv.contentOffset.y = newMaxY
+                }
+            } else if opening && wasNearBottom {
+                sv.contentOffset.y = newMaxY
+            } else if !opening && sv.contentOffset.y > newMaxY {
+                sv.contentOffset.y = newMaxY
+            }
+        }
+
+        if duration <= 0.001 {
+            applyInsetAndOffset()
         } else {
-            work()
+            let d = max(0.12, min(0.5, duration))
+            let options: UIView.AnimationOptions = [
+                .beginFromCurrentState,
+                .allowUserInteraction,
+                UIView.AnimationOptions(rawValue: UInt(max(0, curve)) << 16),
+            ]
+            UIView.animate(withDuration: d, delay: 0, options: options) {
+                applyInsetAndOffset()
+            }
+        }
+    }
+
+    func jumpToBottom(animated: Bool) {
+        settleTask?.cancel()
+        settleTask = nil
+        isJumpingToBottom = animated
+        showScrollToBottom = false
+        bottomDistance = 0
+
+        guard let sv = scrollView else {
+            isJumpingToBottom = false
+            scrollToBottomHandler?()
+            return
+        }
+
+        // Kill active upward deceleration momentum immediately before gliding down.
+        sv.setContentOffset(sv.contentOffset, animated: false)
+        sv.layoutIfNeeded()
+        let targetY = bottomContentOffsetY(for: sv)
+
+        if !animated {
+            sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: targetY), animated: false)
+            isJumpingToBottom = false
+            return
+        }
+
+        let delta = abs(targetY - sv.contentOffset.y)
+        let dur = min(0.52, max(0.28, 0.26 + Double(delta) / 4800.0))
+        UIView.animate(
+            withDuration: dur,
+            delay: 0,
+            usingSpringWithDamping: 1.0,
+            initialSpringVelocity: 0,
+            options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]
+        ) {
+            sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: targetY)
+        }
+
+        settleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int((dur + 0.04) * 1000)))
+            await self?.runSettlePasses(remaining: 2)
+        }
+    }
+
+    private func runSettlePasses(remaining: Int) async {
+        guard !Task.isCancelled else { return }
+        guard let sv = scrollView, !sv.isTracking, !sv.isDragging else {
+            isJumpingToBottom = false
+            return
+        }
+        sv.layoutIfNeeded()
+        let targetY = bottomContentOffsetY(for: sv)
+        let gap = targetY - sv.contentOffset.y
+        if gap > 2 && remaining > 0 {
+            UIView.animate(
+                withDuration: 0.18,
+                delay: 0,
+                usingSpringWithDamping: 1.0,
+                initialSpringVelocity: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]
+            ) {
+                sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: targetY)
+            }
+            try? await Task.sleep(for: .milliseconds(210))
+            await runSettlePasses(remaining: remaining - 1)
+        } else {
+            isJumpingToBottom = false
+        }
+    }
+
+    private func bottomContentOffsetY(for sv: UIScrollView) -> CGFloat {
+        let top = sv.adjustedContentInset.top
+        let bottom = sv.adjustedContentInset.bottom
+        return max(-top, sv.contentSize.height - sv.bounds.height + bottom)
+    }
+
+    private static func swiftUIKeyboardAnimation(duration: Double, curve: Int) -> Animation {
+        let d = max(0.12, min(0.5, duration))
+        switch curve {
+        case 0: return .timingCurve(0.4, 0.0, 0.2, 1.0, duration: d)
+        case 1: return .easeIn(duration: d)
+        case 2: return .easeOut(duration: d)
+        case 3: return .linear(duration: d)
+        default: return .interpolatingSpring(mass: 3, stiffness: 1000, damping: 500, initialVelocity: 0)
         }
     }
 }
@@ -36,7 +235,6 @@ public struct ChatScreen: View {
     @Environment(\.colorScheme) private var scheme
 
     @State private var isInputFocused = false
-    @State private var keyboard = KeyboardObserver()
     @State private var scrollModel = ChatScrollModel()
     @State private var showSessionFilesSheet = false
     @State private var showRenameAlert = false
@@ -44,20 +242,16 @@ public struct ChatScreen: View {
     @State private var showDeleteConfirm = false
     @State private var currentSessionIdForDeletion: String?
     @State private var windowTopInset: CGFloat = WindowTopInsetProbe.current()
-    @State private var windowBottomInset: CGFloat = UIApplication.shared.connectedScenes
-        .compactMap { $0 as? UIWindowScene }
-        .compactMap { $0.keyWindow }
-        .first?.safeAreaInsets.bottom ?? 0
+    @State private var windowBottomInset: CGFloat = WindowTopInsetProbe.currentBottom()
     @State private var showPlusMenu = false
     @State private var plusMenuChoice: PlusMenuChoice?
 
     public init() {}
 
     public var body: some View {
-        // Pin the chat canvas to the exact screen bounds. When the + tray grows
-        // the bottom safeAreaBar's content can become taller than the keyboard-
-        // reduced area; without a fixed top-aligned frame SwiftUI re-centers the
-        // whole ZStack and drags the floating top bar into the status bar.
+        // Pin the chat canvas to the exact screen bounds. Keyboard frames are
+        // isolated inside ChatBottomOverlay so ChatScreen never re-renders on
+        // keyboard open/close.
         GeometryReader { geo in
             chatContent(chat: store.chat)
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
@@ -115,6 +309,11 @@ public struct ChatScreen: View {
                     }
                 }
             }
+            .onChange(of: showPlusMenu) { _, isOpen in
+                if isOpen {
+                    scrollModel.plusMenuFrame = scrollModel.composerGlobalFrame
+                }
+            }
             .onAppear {
                 store.stopSpeechHandler = {
                     MessageSpeechPlayer.shared.stop()
@@ -138,26 +337,33 @@ public struct ChatScreen: View {
                 chat: chat,
                 model: scrollModel,
                 topContentInset: windowTopInset + UUSAYSize.control + UUSAYSpacing.sm,
+                bottomReserve: windowBottomInset + 76,
                 onFocusInput: { isInputFocused = true },
                 onBackgroundTap: dismissKeyboard,
                 placeholder: { emptyWelcomeView }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                bottomChrome
-            }
+
+            // Isolated leaf overlay owns KeyboardObserver so keyboard frames never
+            // resize SwiftUI's ScrollView safe area or invalidate message rows.
+            ChatBottomOverlay(
+                isInputFocused: $isInputFocused,
+                showPlusMenu: $showPlusMenu,
+                plusChoice: $plusMenuChoice,
+                windowBottomInset: windowBottomInset,
+                scrollModel: scrollModel
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .zIndex(25)
 
             // The orb must live in the full-screen layer, not inside the bottom
-            // safe-area bar: the bar's hosting container clips touches that fall
-            // outside its own bounds, leaving a visible but untappable button.
+            // overlay: its bounds stay fixed and its hit area never clips.
             ChatScrollOrbLayer(model: scrollModel)
                 .ignoresSafeArea()
                 .zIndex(30)
 
             // Top bar is a plain top-aligned overlay instead of a safeAreaBar
-            // inside the keyboard-ignored subtree: the ZStack itself already
-            // starts at the status-bar inset, and keeping the bar out of
-            // safeAreaBar stops iOS 26/27 from lifting it when the keyboard shows.
+            // inside the keyboard-ignored subtree so iOS 26/27 keeps it pinned.
             floatingTopBar
                 .padding(.top, windowTopInset)
                 .frame(maxWidth: .infinity, alignment: .top)
@@ -166,41 +372,15 @@ public struct ChatScreen: View {
             plusMenuLayer
                 .zIndex(45)
         }
-        // The composer bar used to sit inside SwiftUI's automatic keyboard
-        // avoidance. With the keyboard up, changing the bar's height (opening
-        // the + tray) made keyboard avoidance and the bar resize animate the
-        // scroll view every frame — the jitter/white flash that never happened
-        // with the keyboard hidden. Opt this subtree out of automatic avoidance
-        // and lift the bar ourselves with a single animated inset below; the
-        // scroll view still receives the bar's real height via safeAreaBar.
-        // Ignore the keyboard on every edge for this subtree. Ignoring only the
-        // bottom edge made iOS 26/27 push the top safeAreaBar upward by the
-        // status-bar inset as soon as the keyboard appeared; the composer still
-        // lifts itself explicitly via keyboardLift below.
-        // The outer GeometryReader owns the full-screen, keyboard-ignored canvas;
-        // this subtree only anchors its top bar to the stable window inset.
-        .background(WindowTopInsetProbe { top in
-            windowTopInset = max(windowTopInset, top)
-        })
+        .background(
+            WindowSafeAreaProbe { top, bottom in
+                if top > windowTopInset { windowTopInset = top }
+                if bottom > windowBottomInset { windowBottomInset = bottom }
+            }
+        )
         .onChange(of: chat.sessionId) { _, _ in
-            // The message area schedules the actual bottom-anchor scroll after
-            // the new session's layout commits; here we only clear stale orb state.
-            scrollModel.bottomDistance = 0
+            scrollModel.updateBottomDistance(0)
         }
-    }
-
-    // MARK: - Bottom Safe-Area Bar (composer + measured frame for floating orb)
-
-    /// Keyboard overlap that our own bottom padding has to make up for. The
-    /// bar already rests inside the container bottom safe area (home
-    /// indicator), so only the part of the keyboard above that safe area is
-    /// needed; using the raw overlap would leave a 34pt gap above the keyboard.
-    private var keyboardLift: CGFloat {
-        let overlap = keyboard.height
-        guard overlap > 1 else { return 0 }
-        // Keep a breathing gap between the island and the keyboard instead of
-        // letting the glass shell sit flush against the first key row.
-        return max(0, overlap - windowBottomInset) + 10
     }
 
     private var selectedModelOptionID: String {
@@ -233,18 +413,11 @@ public struct ChatScreen: View {
 
     private var plusMenuLayer: some View {
         GeometryReader { geo in
-            if showPlusMenu, scrollModel.composerGlobalFrame != .zero {
-                let frame = scrollModel.composerGlobalFrame
+            let frame = scrollModel.plusMenuFrame != .zero ? scrollModel.plusMenuFrame : scrollModel.composerGlobalFrame
+            if showPlusMenu, frame != .zero {
                 let panelWidth = PlusAttachmentMenuView.width
                 let panelHeight = PlusAttachmentMenuView.height
-                // The measured frame is now the capsule itself (inside its outer
-                // margin), so the menu's bottom-left corner shares the exact arc
-                // of the glass shell in both compact idle and expanded states.
                 let leading = min(max(frame.minX, 12), geo.size.width - panelWidth - 12)
-                // The island frame is measured on ComposerIslandView itself (before
-                // keyboard padding), so maxY is the bottom edge of the glass shell.
-                // Aligning the panel bottom there makes the menu appear to grow out
-                // of the composer and cover its left side, exactly like the reference.
                 let bottomY = frame.maxY
                 let centerY = bottomY - panelHeight / 2
 
@@ -281,22 +454,6 @@ public struct ChatScreen: View {
         DispatchQueue.main.async {
             plusMenuChoice = choice
         }
-    }
-
-    private var bottomChrome: some View {
-        ComposerIslandView(
-            isInputFocused: $isInputFocused,
-            showPlusMenu: $showPlusMenu,
-            plusChoice: $plusMenuChoice,
-            onShellFrameChange: { frame in
-                scrollModel.composerGlobalFrame = frame
-            }
-        )
-            .padding(.top, UUSAYSpacing.xs)
-            .padding(.bottom, keyboardLift)
-            // No second spring here: KeyboardObserver already drives height with
-            // the system keyboard curve. Adding another animation made the island
-            // and the empty-state icon move in two different timings.
     }
 
     private func dismissKeyboard() {
@@ -518,6 +675,18 @@ public struct ChatScreen: View {
     // MARK: - Calm Empty Draft State
 
     private var emptyWelcomeView: some View {
+        ChatEmptyHero(model: scrollModel, isInputFocused: isInputFocused)
+    }
+}
+
+// MARK: - Calm Empty Draft Hero (isolated observer for smooth keyboard glide)
+
+private struct ChatEmptyHero: View {
+    @Environment(AppStore.self) private var store
+    let model: ChatScrollModel
+    let isInputFocused: Bool
+
+    var body: some View {
         VStack(spacing: UUSAYSpacing.lg) {
             Spacer(minLength: 0)
             UUSAYPrismMark(size: UUSAYSize.tile, accent: store.prefs.accentTheme.color)
@@ -543,11 +712,64 @@ public struct ChatScreen: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.bottom, 24)
-        // The whole hero (icon + title) travels smoothly with the keyboard-safe
-        // bottom inset and with the composer's own height change instead of
-        // snapping to the new centre.
+        .padding(.bottom, 24 + model.emptyHeroLift)
         .animation(UUSAYMotion.standard, value: isInputFocused)
+    }
+}
+
+// MARK: - Isolated Keyboard Overlay (keeps ChatScreen & message rows untouched)
+
+private struct ChatBottomOverlay: View {
+    @Environment(AppStore.self) private var store
+    @Binding var isInputFocused: Bool
+    @Binding var showPlusMenu: Bool
+    @Binding var plusChoice: PlusMenuChoice?
+    let windowBottomInset: CGFloat
+    let scrollModel: ChatScrollModel
+
+    @State private var keyboard = KeyboardObserver()
+
+    private var keyboardLift: CGFloat {
+        let overlap = keyboard.height
+        guard overlap > 1 else { return 0 }
+        return max(0, overlap - windowBottomInset) + 10
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            ProgressiveEdgeMist(
+                edge: .bottom,
+                height: windowBottomInset + 84,
+                intensity: keyboard.isVisible ? 0 : 1
+            )
+            .ignoresSafeArea(.container, edges: .bottom)
+            .animation(.easeOut(duration: 0.18), value: keyboard.isVisible)
+
+            ComposerIslandView(
+                isInputFocused: $isInputFocused,
+                showPlusMenu: $showPlusMenu,
+                plusChoice: $plusChoice,
+                onShellFrameChange: { frame in
+                    scrollModel.updateComposerFrame(frame, isPlusMenuOpen: showPlusMenu)
+                }
+            )
+            .padding(.top, UUSAYSpacing.xs)
+            .padding(.bottom, keyboardLift)
+        }
+        .onAppear { bindKeyboardHandler() }
+        .onChange(of: windowBottomInset) { _, _ in bindKeyboardHandler() }
+    }
+
+    private func bindKeyboardHandler() {
+        keyboard.onFrameChange = { overlap, duration, curve in
+            scrollModel.applyKeyboardInset(
+                overlap: overlap,
+                windowBottomInset: windowBottomInset,
+                duration: duration,
+                curve: curve,
+                isChatEmpty: store.chat.messages.isEmpty
+            )
+        }
     }
 }
 
@@ -560,6 +782,7 @@ private struct ChatMessageArea<Placeholder: View>: View {
     let chat: ChatViewModel
     let model: ChatScrollModel
     let topContentInset: CGFloat
+    let bottomReserve: CGFloat
     let onFocusInput: () -> Void
     let onBackgroundTap: () -> Void
     @ViewBuilder let placeholder: () -> Placeholder
@@ -626,33 +849,25 @@ private struct ChatMessageArea<Placeholder: View>: View {
                         .padding(.horizontal, UUSAYTheme.screenSideMargin)
                         .padding(.top, UUSAYSpacing.sm)
                         .padding(.bottom, UUSAYSpacing.xs)
+                        .background(
+                            ScrollViewFinder { sv in
+                                model.attach(scrollView: sv)
+                            }
+                        )
 
-                        // Hard landing target for every programmatic scroll. An
-                        // explicit id resolves after layout instead of depending on
-                        // edge-scroll state that can momentarily lose the tail.
+                        // Fixed resting reserve clears the floating composer without
+                        // coupling SwiftUI safe-area layout to keyboard animations.
+                        Color.clear
+                            .frame(height: max(0, bottomReserve))
+
+                        // Fallback landing target before ScrollViewFinder attaches.
                         Color.clear
                             .frame(height: 1)
                             .id(chatBottomAnchorID)
                     }
-                    // Keep ONE ScrollView across session switches. Rebuilding it with
-                    // `.id(sessionId)` inside the sidebar-close transform deadlocked
-                    // SwiftUI's layout pass on the second switch; content identity is
-                    // already handled by the message ids + sessionId task below.
-                    // Scroll content runs under the pinned glass bar (for the native
-                    // soft edge blur) while the first row starts below its real
-                    // bottom edge — 52pt only cleared the status bar, so the first
-                    // message was clipped by the model capsule.
                     .contentMargins(.top, topContentInset, for: .scrollContent)
-                    // A real 12pt breathing strip below the last bubble in addition
-                    // to the bottom safe-area bar, so the tail never sits tucked
-                    // under the glass composer at rest.
-                    .contentMargins(.bottom, UUSAYSpacing.sm, for: .scrollContent)
-                    .ignoresSafeArea(.container, edges: .top)
+                    .ignoresSafeArea(.container, edges: [.top, .bottom])
                     .defaultScrollAnchor(.bottom)
-                    // Content growth while at the bottom is followed natively by
-                    // `.defaultScrollAnchor(.bottom)`; all explicit jumps go through
-                    // the ScrollViewReader anchor above. Never attach a competing
-                    // `ScrollPosition` binding here.
                     .scrollIndicators(.automatic)
                     .scrollDismissesKeyboard(.interactively)
                     .simultaneousGesture(
@@ -662,19 +877,12 @@ private struct ChatMessageArea<Placeholder: View>: View {
                     )
                     .scrollEdgeEffectStyle(.soft, for: .all)
                     .onScrollGeometryChange(for: CGFloat.self) { geo in
-                        // `visibleRect` is expressed in content coordinates and already
-                        // accounts for content insets; distance 0 means true bottom.
                         max(0, geo.contentSize.height - geo.visibleRect.maxY)
                     } action: { _, distance in
-                        model.bottomDistance = distance
+                        model.updateBottomDistance(distance)
                     }
                     .onChange(of: chat.sessionId) { _, newId in
-                        // Never call proxy.scrollTo synchronously inside the session
-                        // swap update: the ForEach is mid-replacement and LazyVStack
-                        // is still measuring, which can wedge SwiftUI's layout pass
-                        // after several rapid switches. Defer every pass until after
-                        // layout settles, and cancel stale passes when switching again.
-                        model.bottomDistance = 0
+                        model.updateBottomDistance(0)
                         sessionPinTask?.cancel()
                         sessionPinTask = Task { @MainActor in
                             await Task.yield()
@@ -699,6 +907,9 @@ private struct ChatMessageArea<Placeholder: View>: View {
                         }
                     }
                     .onAppear {
+                        model.scrollToBottomHandler = {
+                            proxy.scrollTo(chatBottomAnchorID, anchor: .bottom)
+                        }
                         let sid = chat.sessionId
                         sessionPinTask?.cancel()
                         sessionPinTask = Task { @MainActor in
@@ -721,15 +932,7 @@ private struct ChatMessageArea<Placeholder: View>: View {
         model.scrollToBottomHandler = {
             proxy.scrollTo(chatBottomAnchorID, anchor: .bottom)
         }
-        let work = {
-            proxy.scrollTo(chatBottomAnchorID, anchor: .bottom)
-            model.bottomDistance = 0
-        }
-        if animated {
-            withAnimation(UUSAYMotion.standard) { work() }
-        } else {
-            work()
-        }
+        model.jumpToBottom(animated: animated)
     }
 
     private var loadingSessionView: some View {
@@ -744,14 +947,14 @@ private struct ChatMessageArea<Placeholder: View>: View {
     }
 }
 
-// MARK: - Floating Back-to-Bottom Orb (root overlay, outside the clipped bottom bar)
+// MARK: - Floating Back-to-Bottom Orb (quantized observation; tappable during scroll)
 
 private struct ChatScrollOrbLayer: View {
     @Environment(AppStore.self) private var store
     let model: ChatScrollModel
 
     var body: some View {
-        let show = !store.chat.messages.isEmpty && model.bottomDistance > 56
+        let show = !store.chat.messages.isEmpty && model.showScrollToBottom
 
         GeometryReader { geo in
             if show {
@@ -775,7 +978,7 @@ private struct ChatScrollOrbLayer: View {
     }
 
     private func orbCenterY(screenHeight: CGFloat) -> CGFloat {
-        let composerTop = model.composerGlobalFrame.minY
+        let composerTop = model.orbComposerMinY
         if composerTop > 40 {
             return max(70, composerTop - UUSAYSpacing.xs - UUSAYSize.control / 2)
         }

@@ -62,7 +62,7 @@ public struct RootContainerView: View {
             UUSAYTheme.surfaceBackground(scheme)
                 .ignoresSafeArea()
 
-            // Always-mounted sidebar canvas underneath (zero shadow overhead).
+            // Layer A: Full-bleed receding stacked sidebar canvas (always mounted; zero shadow overhead).
             GeometryReader { geo in
                 let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
                 let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
@@ -70,16 +70,22 @@ public struct RootContainerView: View {
 
                 CommandSidebarView()
                     .frame(width: sidebarWidth, height: geo.size.height)
+                    .overlay {
+                        Color.black
+                            .opacity((scheme == .dark ? 0.36 : 0.10) * recede)
+                            .allowsHitTesting(false)
+                    }
                     .clipShape(
-                        RoundedRectangle(cornerRadius: 36 * recede, style: .continuous)
+                        RoundedRectangle(cornerRadius: 44 * recede, style: .continuous)
                     )
-                    .scaleEffect(0.92 + 0.08 * progress, anchor: .trailing)
-                    .offset(x: -sidebarWidth * 0.03 * recede)
+                    .scaleEffect(0.88 + 0.12 * progress, anchor: .center)
+                    .offset(x: -sidebarWidth * 0.14 * recede)
                     .allowsHitTesting(progress > 0.15 && !store.isSidebarSearchActive)
                     .accessibilityHidden(progress < 0.99)
             }
+            .ignoresSafeArea(.container, edges: .all)
 
-            // Full-screen lightweight shadow silhouette (fades smoothly to 0 when closed).
+            // Layer B: Full-screen ambient shadow silhouette behind the pushed workspace card.
             GeometryReader { fullGeo in
                 let sidebarWidth = Self.sidebarWidth(for: fullGeo.size.width)
                 let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
@@ -89,8 +95,8 @@ public struct RootContainerView: View {
                     .fill(UUSAYTheme.surfaceBackground(scheme))
                     .frame(width: fullGeo.size.width, height: fullGeo.size.height)
                     .shadow(
-                        color: .black.opacity((scheme == .dark ? 0.42 : 0.14) * progress),
-                        radius: 20,
+                        color: .black.opacity((scheme == .dark ? 0.50 : 0.18) * progress),
+                        radius: progress > 0.001 ? 24 : 0,
                         x: -8,
                         y: 0
                     )
@@ -100,7 +106,7 @@ public struct RootContainerView: View {
             .ignoresSafeArea(.container, edges: .all)
             .allowsHitTesting(false)
 
-            // Active workspace: pushed right with drawer progress, no clipping ancestor.
+            // Layer C: Active workspace (unclipped so Liquid Glass keeps live backdrop sampling).
             GeometryReader { geo in
                 let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
                 let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
@@ -125,17 +131,38 @@ public struct RootContainerView: View {
                 .simultaneousGesture(drawerDrag(sidebarWidth: sidebarWidth))
             }
 
-            // Full-screen lightweight corner wedge mask (zero offscreen compositingGroup!).
+            // Layer D: Curved corner mask + replayed curved shadow clipped strictly to corner wedges + hairline rim.
+            // Always mounted so close animations smoothly interpolate corners 55 → 0 instead of snapping on Frame 0.
             GeometryReader { fullGeo in
                 let sidebarWidth = Self.sidebarWidth(for: fullGeo.size.width)
                 let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
                 let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
+                let bite = DrawerCornerBiteShape(radius: radius)
 
-                DrawerCornerBiteShape(radius: radius)
-                    .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
-                    .frame(width: fullGeo.size.width, height: fullGeo.size.height)
-                    .offset(x: progress * sidebarWidth)
-                    .opacity(progress)
+                ZStack {
+                    bite
+                        .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(UUSAYTheme.surfaceBackground(scheme))
+                        .shadow(
+                            color: .black.opacity((scheme == .dark ? 0.50 : 0.18) * progress),
+                            radius: progress > 0.001 ? 24 : 0,
+                            x: -8,
+                            y: 0
+                        )
+                }
+                .frame(width: fullGeo.size.width, height: fullGeo.size.height)
+                .compositingGroup()
+                .clipShape(bite, style: FillStyle(eoFill: true))
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(
+                            scheme == .dark ? Color.white.opacity(0.14 * progress) : Color.black.opacity(0.08 * progress),
+                            lineWidth: 0.5
+                        )
+                )
+                .offset(x: progress * sidebarWidth)
+                .opacity(min(1, progress * 12))
             }
             .ignoresSafeArea(.container, edges: .all)
             .allowsHitTesting(false)
@@ -215,7 +242,7 @@ public struct RootContainerView: View {
         }
     }
 
-    private static let drawerMotion: Animation = .spring(response: 0.34, dampingFraction: 0.88)
+    private static let drawerMotion: Animation = UUSAYMotion.reveal
 
     private func drawerDrag(sidebarWidth: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 14, coordinateSpace: .global)

@@ -8,6 +8,8 @@ import UIKit
 public final class KeyboardObserver {
     public var height: CGFloat = 0
     public var isVisible: Bool = false
+    @ObservationIgnored
+    public var onFrameChange: ((_ overlap: CGFloat, _ duration: Double, _ curve: Int) -> Void)?
 
     @ObservationIgnored
     nonisolated(unsafe) private var tokens: [NSObjectProtocol] = []
@@ -34,10 +36,7 @@ public final class KeyboardObserver {
             let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
             let curve = (notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.intValue ?? 7
             MainActor.assumeIsolated {
-                withAnimation(Self.keyboardAnimation(duration: duration, curve: curve)) {
-                    self?.height = 0
-                    self?.isVisible = false
-                }
+                self?.commit(next: 0, duration: duration, curve: curve)
             }
         }
         tokens = [changeToken, hideToken]
@@ -56,23 +55,32 @@ public final class KeyboardObserver {
         let overlap = max(0, screenHeight - endFrame.origin.y)
         let next = overlap > 24 ? overlap : 0
         guard abs(next - height) > 0.5 || (isVisible != (next > 0)) else { return }
-        withAnimation(Self.keyboardAnimation(duration: duration, curve: curve)) {
+        commit(next: next, duration: duration, curve: curve)
+    }
+
+    private func commit(next: CGFloat, duration: Double, curve: Int) {
+        let visible = next > 24
+        onFrameChange?(next, duration, curve)
+        if duration <= 0.001 {
             self.height = next
-            self.isVisible = next > 24
+            self.isVisible = visible
+        } else {
+            withAnimation(Self.keyboardAnimation(duration: duration, curve: curve)) {
+                self.height = next
+                self.isVisible = visible
+            }
         }
     }
 
-    /// The keyboard's own curve is a fast decelerating slide. Use the same
-    /// shape at 88% of its duration so the composer tracks the keyboard edge
-    /// instead of lagging a few frames behind it.
+    /// Match the system keyboard curve without compressing duration.
     private static func keyboardAnimation(duration: Double, curve: Int) -> Animation {
-        let d = max(0.16, min(0.32, duration * 0.88))
+        let d = max(0.12, min(0.5, duration))
         switch curve {
         case 0: return .timingCurve(0.4, 0.0, 0.2, 1.0, duration: d)
         case 1: return .easeIn(duration: d)
         case 2: return .easeOut(duration: d)
         case 3: return .linear(duration: d)
-        default: return .timingCurve(0.22, 0.68, 0.30, 1.0, duration: d)
+        default: return .interpolatingSpring(mass: 3, stiffness: 1000, damping: 500, initialVelocity: 0)
         }
     }
 }
@@ -441,6 +449,14 @@ public struct WindowTopInsetProbe: View {
             .safeAreaInsets.top ?? 0
     }
 
+    public static func currentBottom() -> CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow })?
+            .safeAreaInsets.bottom ?? 0
+    }
+
     public var body: some View {
         ProbeRepresentable(onChange: onChange)
             .frame(width: 1, height: 1)
@@ -478,6 +494,129 @@ public struct WindowTopInsetProbe: View {
                 guard top > 0, abs(top - last) > 0.5 else { return }
                 last = top
                 DispatchQueue.main.async { [weak self] in self?.onChange?(top) }
+            }
+        }
+    }
+}
+
+/// Reports both top and bottom physical safe-area insets from the key window.
+public struct WindowSafeAreaProbe: View {
+    public let onChange: (CGFloat, CGFloat) -> Void
+
+    public init(onChange: @escaping (CGFloat, CGFloat) -> Void) {
+        self.onChange = onChange
+    }
+
+    public var body: some View {
+        ProbeRepresentable(onChange: onChange)
+            .frame(width: 1, height: 1)
+            .opacity(0.01)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private struct ProbeRepresentable: UIViewRepresentable {
+        let onChange: (CGFloat, CGFloat) -> Void
+
+        func makeUIView(context: Context) -> ProbeView {
+            let view = ProbeView()
+            view.onChange = onChange
+            return view
+        }
+
+        func updateUIView(_ uiView: ProbeView, context: Context) {
+            uiView.onChange = onChange
+            uiView.report()
+        }
+
+        final class ProbeView: UIView {
+            var onChange: ((CGFloat, CGFloat) -> Void)?
+            private var lastTop: CGFloat = -1
+            private var lastBottom: CGFloat = -1
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                DispatchQueue.main.async { [weak self] in self?.report() }
+            }
+
+            override func safeAreaInsetsDidChange() {
+                super.safeAreaInsetsDidChange()
+                DispatchQueue.main.async { [weak self] in self?.report() }
+            }
+
+            func report() {
+                guard let window else { return }
+                let top = max(window.safeAreaInsets.top, WindowTopInsetProbe.current())
+                let bottom = max(window.safeAreaInsets.bottom, WindowTopInsetProbe.currentBottom())
+                guard abs(top - lastTop) > 0.5 || abs(bottom - lastBottom) > 0.5 else { return }
+                lastTop = top
+                lastBottom = bottom
+                DispatchQueue.main.async { [weak self] in
+                    self?.onChange?(top, bottom)
+                }
+            }
+        }
+    }
+}
+
+/// Locates the owning UIScrollView of a SwiftUI ScrollView (skipping UITextView).
+public struct ScrollViewFinder: UIViewRepresentable {
+    public let onFound: @MainActor (UIScrollView) -> Void
+
+    public init(onFound: @escaping @MainActor (UIScrollView) -> Void) {
+        self.onFound = onFound
+    }
+
+    public func makeUIView(context: Context) -> FinderView {
+        let view = FinderView()
+        view.onFound = onFound
+        return view
+    }
+
+    public func updateUIView(_ uiView: FinderView, context: Context) {
+        uiView.onFound = onFound
+        uiView.locateScrollView()
+    }
+
+    public final class FinderView: UIView {
+        var onFound: (@MainActor (UIScrollView) -> Void)?
+        private var reportedID: ObjectIdentifier?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        public override func didMoveToWindow() {
+            super.didMoveToWindow()
+            locateScrollView()
+        }
+
+        public override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            locateScrollView()
+        }
+
+        func locateScrollView() {
+            var node = superview
+            while let current = node {
+                if let sv = current as? UIScrollView, !(sv is UITextView) {
+                    let oid = ObjectIdentifier(sv)
+                    guard oid != reportedID else { return }
+                    reportedID = oid
+                    DispatchQueue.main.async { [weak self, weak sv] in
+                        guard let sv else { return }
+                        self?.onFound?(sv)
+                    }
+                    return
+                }
+                node = current.superview
             }
         }
     }
