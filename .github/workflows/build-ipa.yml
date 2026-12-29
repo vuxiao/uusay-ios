@@ -131,9 +131,29 @@ jobs:
       - name: Boot iOS simulator
         id: sim
         run: |
-          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; rs=json.load(sys.stdin)["runtimes"]; ios=[r for r in rs if r.get("isAvailable") and r["platform"]=="iOS"]; preferred=[r for r in ios if r["identifier"].endswith("iOS-27-0")] or [r for r in ios if "iPhone19" not in r["identifier"]] or ios; preferred.sort(key=lambda r: r["version"], reverse=True); print(preferred[0]["identifier"])')
+          xcodebuild -version
+          PICKED=$(xcrun simctl list runtimes -j | python3 -c '
+          import json, re, sys
+          rs = json.load(sys.stdin)["runtimes"]
+          ios = [r for r in rs if r.get("isAvailable") and (r.get("platform") == "iOS" or "iOS" in r.get("identifier", ""))]
+          def ver_key(s):
+              return tuple(int(x) for x in re.findall(r"\d+", s))
+          ios.sort(key=lambda r: ver_key(r.get("version", "0")), reverse=True)
+          rt = ios[0]
+          dts = rt.get("supportedDeviceTypes", [])
+          iphones = [d for d in dts if "iPhone" in d.get("name", "")]
+          promax = [d for d in iphones if "Pro Max" in d.get("name", "")]
+          pool = promax or iphones
+          pool.sort(key=lambda d: ver_key(d.get("name", "")), reverse=True)
+          dt = pool[0]
+          print(rt["identifier"] + "|" + dt["identifier"] + "|" + dt["name"])
+          ')
+          RUNTIME=$(echo "$PICKED" | cut -d'|' -f1)
+          DEVTYPE=$(echo "$PICKED" | cut -d'|' -f2)
+          DEVNAME=$(echo "$PICKED" | cut -d'|' -f3)
           echo "runtime=$RUNTIME"
-          UDID=$(xcrun simctl create "UUSAY-Verify" "iPhone 18 Pro Max" "$RUNTIME")
+          echo "devtype=$DEVTYPE ($DEVNAME)"
+          UDID=$(xcrun simctl create "UUSAY-Verify" "$DEVTYPE" "$RUNTIME")
           echo "udid=$UDID"
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           xcrun simctl boot "$UDID"
@@ -145,6 +165,8 @@ jobs:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
           set -uo pipefail
+          rm -rf TestResults.xcresult xcresult-pngs sim-final.png
+          mkdir -p xcresult-pngs
           xcrun simctl io "$UDID" recordVideo --codec=h264 --force sim-verify.mp4 > record.log 2>&1 &
           REC_PID=$!
           sleep 2
@@ -154,6 +176,7 @@ jobs:
             -scheme UUSAY \
             -destination "platform=iOS Simulator,id=$UDID" \
             -derivedDataPath build-sim \
+            -resultBundlePath TestResults.xcresult \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="-" \
@@ -161,11 +184,17 @@ jobs:
             > test.log 2>&1
           STATUS=$?
           set -e
+          if [ "$STATUS" -ne 0 ]; then
+            xcrun simctl io "$UDID" screenshot sim-final.png || true
+          fi
           sleep 1
           kill -INT "$REC_PID" 2>/dev/null || true
           wait "$REC_PID" 2>/dev/null || true
+          if [ -d TestResults.xcresult ]; then
+            xcrun xcresulttool export attachments --path TestResults.xcresult --output-path xcresult-pngs >/dev/null 2>&1 || true
+          fi
           tail -120 test.log
-          ls -lh sim-verify.mp4 || true
+          ls -lh sim-verify.mp4 sim-final.png xcresult-pngs 2>/dev/null || true
           exit $STATUS
 
       - name: Upload simulator verification artifacts
@@ -175,6 +204,8 @@ jobs:
           name: sim-verify
           path: |
             sim-verify.mp4
+            sim-final.png
+            xcresult-pngs
             test.log
             record.log
           if-no-files-found: warn
