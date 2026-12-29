@@ -26,7 +26,7 @@ final class ChatScrollModel {
     @ObservationIgnored private var contentInsetObservation: NSKeyValueObservation?
     @ObservationIgnored private var isSettingInset = false
     @ObservationIgnored private var isJumpingToBottom = false
-    @ObservationIgnored private var isAutoFollowActive = true
+    @ObservationIgnored var isAutoFollowActive = true
     @ObservationIgnored private var settleTask: Task<Void, Never>?
 
     func attach(scrollView sv: UIScrollView) {
