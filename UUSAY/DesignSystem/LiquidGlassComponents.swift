@@ -141,7 +141,7 @@ public struct SidebarLinesIcon: View {
     }
 }
 
-// MARK: - Flagship II Brand Mark: 破界星轨 (Sovereign Eclipse)
+// MARK: - Flagship III Brand Mark: 一言声波 (Voice Ribbon)
 
 public struct UUSAYPrismMark: View {
     var size: CGFloat = 28
@@ -164,17 +164,30 @@ public struct UUSAYPrismMark: View {
     }
 
     public var body: some View {
+        let ribbonColor = monochrome
+            ? Color.primary
+            : (scheme == .dark ? Color(red: 0.96, green: 0.97, blue: 0.99) : Color(red: 0.05, green: 0.06, blue: 0.08))
+        let foldColor = scheme == .dark
+            ? Color(red: 0.56, green: 0.63, blue: 0.73).opacity(0.90)
+            : Color(red: 0.28, green: 0.35, blue: 0.45).opacity(0.88)
+
         if bare {
-            SovereignEclipseShape()
-                .fill(monochrome ? Color.primary : (scheme == .dark ? Color.white : Color(red: 0.04, green: 0.05, blue: 0.07)))
+            VoiceRibbonShape()
+                .fill(ribbonColor)
                 .frame(width: size, height: size)
         } else {
             ZStack {
                 Circle()
-                    .fill(scheme == .dark ? Color(red: 0.09, green: 0.10, blue: 0.12) : Color(red: 0.04, green: 0.05, blue: 0.07))
-                SovereignEclipseShape()
-                    .fill(Color.white)
-                    .padding(size * 0.20)
+                    .fill(scheme == .dark ? Color(red: 0.09, green: 0.10, blue: 0.12) : Color.white)
+                ZStack {
+                    if !monochrome {
+                        VoiceRibbonFoldShape()
+                            .fill(foldColor)
+                    }
+                    VoiceRibbonShape()
+                        .fill(ribbonColor)
+                }
+                .padding(size * 0.14)
             }
             .frame(width: size, height: size)
             .overlay(
@@ -185,6 +198,70 @@ public struct UUSAYPrismMark: View {
                     )
             )
         }
+    }
+}
+
+/// Sculptural tapered voice-wave silhouette matching Flagship III (一言声波 / Voice Ribbon).
+public struct VoiceRibbonShape: Shape {
+    public init() {}
+
+    public func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let w = rect.width
+        let h = rect.height
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * w, y: rect.minY + y * h)
+        }
+
+        // Top outer edge: left tip -> trough -> left crest -> central valley -> tall right crest -> right tip
+        path.move(to: pt(0.105, 0.498))
+        path.addCurve(to: pt(0.195, 0.648), control1: pt(0.106, 0.585), control2: pt(0.135, 0.652))
+        path.addCurve(to: pt(0.418, 0.335), control1: pt(0.275, 0.642), control2: pt(0.320, 0.336))
+        path.addCurve(to: pt(0.558, 0.630), control1: pt(0.494, 0.334), control2: pt(0.498, 0.625))
+        path.addCurve(to: pt(0.794, 0.252), control1: pt(0.628, 0.636), control2: pt(0.688, 0.252))
+        path.addCurve(to: pt(0.895, 0.502), control1: pt(0.862, 0.252), control2: pt(0.892, 0.362))
+
+        // Bottom outer edge returning right tip -> left tip
+        path.addCurve(to: pt(0.796, 0.310), control1: pt(0.884, 0.405), control2: pt(0.858, 0.308))
+        path.addCurve(to: pt(0.556, 0.742), control1: pt(0.712, 0.312), control2: pt(0.678, 0.742))
+        path.addCurve(to: pt(0.412, 0.416), control1: pt(0.456, 0.742), control2: pt(0.470, 0.418))
+        path.addCurve(to: pt(0.195, 0.688), control1: pt(0.336, 0.414), control2: pt(0.285, 0.692))
+        path.addCurve(to: pt(0.105, 0.498), control1: pt(0.128, 0.684), control2: pt(0.098, 0.598))
+        path.closeSubpath()
+
+        return path
+    }
+}
+
+/// Concave inner fold layer giving the Voice Ribbon subtle 3D depth underneath the left crest and inside the central valley.
+public struct VoiceRibbonFoldShape: Shape {
+    public init() {}
+
+    public func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let w = rect.width
+        let h = rect.height
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * w, y: rect.minY + y * h)
+        }
+
+        // Left crest inner fold
+        path.move(to: pt(0.328, 0.525))
+        path.addCurve(to: pt(0.416, 0.408), control1: pt(0.354, 0.455), control2: pt(0.382, 0.408))
+        path.addCurve(to: pt(0.476, 0.585), control1: pt(0.448, 0.408), control2: pt(0.466, 0.486))
+        path.addCurve(to: pt(0.412, 0.454), control1: pt(0.454, 0.505), control2: pt(0.438, 0.456))
+        path.addCurve(to: pt(0.328, 0.525), control1: pt(0.384, 0.452), control2: pt(0.356, 0.492))
+        path.closeSubpath()
+
+        // Central valley inner fold wall (peeks cleanly above the front ribbon valley)
+        path.move(to: pt(0.496, 0.470))
+        path.addCurve(to: pt(0.558, 0.585), control1: pt(0.508, 0.545), control2: pt(0.526, 0.585))
+        path.addCurve(to: pt(0.652, 0.450), control1: pt(0.594, 0.585), control2: pt(0.624, 0.520))
+        path.addCurve(to: pt(0.558, 0.655), control1: pt(0.626, 0.575), control2: pt(0.595, 0.655))
+        path.addCurve(to: pt(0.496, 0.470), control1: pt(0.524, 0.655), control2: pt(0.508, 0.578))
+        path.closeSubpath()
+
+        return path
     }
 }
 
