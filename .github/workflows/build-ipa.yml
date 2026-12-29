@@ -7,12 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "macOS runner pool (macos-26 is GA with higher capacity)"
+        description: "macOS runner pool (xcode-27 builds with Xcode 27 / iOS 27 SDK)"
         type: choice
         options:
-          - macos-26
           - xcode-27
-        default: macos-26
+          - macos-26
+        default: xcode-27
       run_simulator:
         description: "Run UI simulator verification (slow, uses extra macOS quota)"
         type: boolean
@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   build-ipa:
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 25
     steps:
       - name: Checkout repository
@@ -86,35 +86,34 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release v2.0.1
+      - name: Publish GitHub Release v2.0.2
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           SHA256="$(awk '{print $1}' UUSAY.ipa.sha256)"
-          NOTES="UUSAY Native v2.0.1 (iOS 26/27 Liquid Glass) — 未签名自签安装包
+          NOTES="UUSAY Native v2.0.2 (iOS 26/27 · Xcode 27) — 未签名自签安装包
 
-          - 更换桌面图标与应用内品牌标识为「一言声波 (Voice Ribbon)」，支持 iOS 深浅色双外观
-          - 修复相册、相机与文件发送（适配服务端规范上传目录 + 离线程 JPEG 压缩 + 对话图片缩略图预览）
-          - 优化侧栏 120Hz 渲染路径（合并 4 层 GeometryReader，收起态零阴影/零离屏合成）与 Markdown 排版缓存
-          - 接入会话信任背书（「信任当前对话」）及 Outbox 审批回执/过期状态/判定依据显示
+          - 使用 Xcode 27 (\`xcode-27\` / iOS 27 SDK) 打包构建（兼容 iOS 26 / iOS 27）
+          - 修复点击左上角侧栏按钮无响应/侧栏打不开的问题（液态玻璃 \`ButtonStyle\`、侧栏外层布局与常驻渲染、\`simultaneousGesture\` 边缘拖拽、\`GlassEffectContainer\` 与顶栏层级修复）
+          - 保留「一言声波 (Voice Ribbon)」深浅色双外观图标、相册/相机/文件发送及 Outbox 回执/会话信任功能
           - 下载 **UUSAY.ipa** 后可用 SideStore / AltStore / Sideloadly / 轻松签 / ESign 自签安装
           - Build commit: \`${{ github.sha }}\`
           - SHA-256: \`${SHA256}\`"
 
-          if gh release view v2.0.1 >/dev/null 2>&1; then
-            gh release upload v2.0.1 UUSAY.ipa UUSAY.ipa.sha256 --clobber
-            gh release edit v2.0.1 --title "UUSAY Native v2.0.1 (iOS 26/27)" --notes "$NOTES"
+          if gh release view v2.0.2 >/dev/null 2>&1; then
+            gh release upload v2.0.2 UUSAY.ipa UUSAY.ipa.sha256 --clobber
+            gh release edit v2.0.2 --title "UUSAY Native v2.0.2 (iOS 26/27 · Xcode 27)" --notes "$NOTES"
           else
-            gh release create v2.0.1 UUSAY.ipa UUSAY.ipa.sha256 \
-              --title "UUSAY Native v2.0.1 (iOS 26/27)" \
+            gh release create v2.0.2 UUSAY.ipa UUSAY.ipa.sha256 \
+              --title "UUSAY Native v2.0.2 (iOS 26/27 · Xcode 27)" \
               --notes "$NOTES" \
               --target "${{ github.sha }}"
           fi
 
   verify-simulator:
     if: github.event_name == 'workflow_dispatch' && inputs.run_simulator == true
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 20
     steps:
       - name: Checkout repository
