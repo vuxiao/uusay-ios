@@ -237,11 +237,8 @@ public struct CommandSidebarView: View {
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(.primary)
                     .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
-            .frame(minWidth: UUSAYSize.control, minHeight: UUSAYSize.control)
-            .uusayGlassCircle(interactive: true)
+            .buttonStyle(UUSAYGlassCircleButtonStyle())
             .accessibilityLabel("搜索对话与工作区")
         }
         .frame(height: UUSAYSize.control)
@@ -270,10 +267,8 @@ public struct CommandSidebarView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 18)
                     .frame(height: UUSAYSize.control)
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
-                .uusayGlassCapsule(interactive: true, tint: store.prefs.accentTheme.color)
+                .buttonStyle(UUSAYGlassCapsuleButtonStyle(tint: store.prefs.accentTheme.color))
                 .accessibilityLabel("新建对话")
 
                 Spacer(minLength: UUSAYSpacing.xs)
@@ -294,11 +289,8 @@ public struct CommandSidebarView: View {
                             .offset(x: -2, y: -2)
                     }
                     .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                    .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .frame(minWidth: UUSAYSize.control, minHeight: UUSAYSize.control)
-                .uusayGlassCircle(interactive: true)
+                .buttonStyle(UUSAYGlassCircleButtonStyle())
                 .accessibilityLabel("打开设置")
             }
             .padding(.horizontal, UUSAYSpacing.md)
@@ -581,10 +573,8 @@ public struct SidebarSearchOverlay: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.primary)
                             .frame(width: 46, height: 46)
-                            .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
-                    .uusayGlassCircle(interactive: true)
+                    .buttonStyle(UUSAYGlassCircleButtonStyle())
                     .accessibilityLabel("关闭搜索")
                 }
                 .padding(.horizontal, 16)

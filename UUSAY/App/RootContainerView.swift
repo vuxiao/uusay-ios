@@ -58,48 +58,53 @@ public struct RootContainerView: View {
         let isSidebarOpen = store.isSidebarOpen
         let currentDragOffset = dragOffset
 
-        GeometryReader { geo in
-            let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
-            let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
-            let drawerActive = progress > 0.001
-            let recede = 1 - progress
-            let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
+        ZStack {
+            UUSAYTheme.surfaceBackground(scheme)
+                .ignoresSafeArea()
 
-            ZStack {
-                UUSAYTheme.surfaceBackground(scheme)
-                    .ignoresSafeArea()
+            // Always-mounted sidebar canvas underneath (zero shadow overhead).
+            GeometryReader { geo in
+                let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
+                let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
+                let recede = 1 - progress
 
-                // Sidebar canvas underneath (zero shadow/clip overhead while fully closed).
-                if drawerActive {
-                    CommandSidebarView()
-                        .frame(width: sidebarWidth, height: geo.size.height)
-                        .clipShape(
-                            RoundedRectangle(cornerRadius: 36 * recede, style: .continuous)
-                        )
-                        .scaleEffect(0.92 + 0.08 * progress, anchor: .trailing)
-                        .offset(x: -sidebarWidth * 0.03 * recede)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                        .allowsHitTesting(progress > 0.15 && !store.isSidebarSearchActive)
-                        .accessibilityHidden(progress < 0.99)
-                }
+                CommandSidebarView()
+                    .frame(width: sidebarWidth, height: geo.size.height)
+                    .clipShape(
+                        RoundedRectangle(cornerRadius: 36 * recede, style: .continuous)
+                    )
+                    .scaleEffect(0.92 + 0.08 * progress, anchor: .trailing)
+                    .offset(x: -sidebarWidth * 0.03 * recede)
+                    .allowsHitTesting(progress > 0.15 && !store.isSidebarSearchActive)
+                    .accessibilityHidden(progress < 0.99)
+            }
 
-                // Single lightweight shadow silhouette only while drawer is moving/open.
-                if drawerActive {
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(UUSAYTheme.surfaceBackground(scheme))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .shadow(
-                            color: .black.opacity((scheme == .dark ? 0.42 : 0.14) * progress),
-                            radius: 20,
-                            x: -8,
-                            y: 0
-                        )
-                        .offset(x: progress * sidebarWidth)
-                        .ignoresSafeArea(.container, edges: .all)
-                        .allowsHitTesting(false)
-                }
+            // Full-screen lightweight shadow silhouette (fades smoothly to 0 when closed).
+            GeometryReader { fullGeo in
+                let sidebarWidth = Self.sidebarWidth(for: fullGeo.size.width)
+                let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
+                let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
 
-                // Active workspace: pushed right with drawer progress, no clipping ancestor.
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(UUSAYTheme.surfaceBackground(scheme))
+                    .frame(width: fullGeo.size.width, height: fullGeo.size.height)
+                    .shadow(
+                        color: .black.opacity((scheme == .dark ? 0.42 : 0.14) * progress),
+                        radius: 20,
+                        x: -8,
+                        y: 0
+                    )
+                    .offset(x: progress * sidebarWidth)
+                    .opacity(progress)
+            }
+            .ignoresSafeArea(.container, edges: .all)
+            .allowsHitTesting(false)
+
+            // Active workspace: pushed right with drawer progress, no clipping ancestor.
+            GeometryReader { geo in
+                let sidebarWidth = Self.sidebarWidth(for: geo.size.width)
+                let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
+
                 NavigationStack(path: $appStore.path) {
                     activeWorkspaceRoot
                         .uusayNavigationDestinations()
@@ -108,7 +113,7 @@ public struct RootContainerView: View {
                 .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
                 .ignoresSafeArea(.keyboard, edges: store.activeTab == .chat ? .bottom : [])
                 .overlay {
-                    if drawerActive {
+                    if progress > 0.01 {
                         Color.clear
                             .contentShape(Rectangle())
                             .onTapGesture {
@@ -117,60 +122,65 @@ public struct RootContainerView: View {
                     }
                 }
                 .offset(x: progress * sidebarWidth)
-                .gesture(drawerDrag(sidebarWidth: sidebarWidth))
+                .simultaneousGesture(drawerDrag(sidebarWidth: sidebarWidth))
+            }
 
-                // Lightweight corner wedge mask only while open/dragging (zero offscreen compositingGroup!).
-                if drawerActive {
-                    DrawerCornerBiteShape(radius: radius)
-                        .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .offset(x: progress * sidebarWidth)
-                        .ignoresSafeArea(.container, edges: .all)
-                        .allowsHitTesting(false)
+            // Full-screen lightweight corner wedge mask (zero offscreen compositingGroup!).
+            GeometryReader { fullGeo in
+                let sidebarWidth = Self.sidebarWidth(for: fullGeo.size.width)
+                let progress = Self.sidebarProgress(width: sidebarWidth, isOpen: isSidebarOpen, dragOffset: currentDragOffset)
+                let radius = max(0.001, progress * UUSAYTheme.drawerCardRadius)
+
+                DrawerCornerBiteShape(radius: radius)
+                    .fill(UUSAYTheme.surfaceBackground(scheme), style: FillStyle(eoFill: true))
+                    .frame(width: fullGeo.size.width, height: fullGeo.size.height)
+                    .offset(x: progress * sidebarWidth)
+                    .opacity(progress)
+            }
+            .ignoresSafeArea(.container, edges: .all)
+            .allowsHitTesting(false)
+
+            // Full-width Liquid Glass Search Overlay (keeps peeking right workspace completely still!)
+            if store.isSidebarSearchActive {
+                SidebarSearchOverlay()
+                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                    .zIndex(35)
+            }
+
+            // Dynamic-Island-safe Top Toast Banner
+            if let toast = store.toast {
+                VStack {
+                    ToastBannerView(toast: toast)
+                        .padding(.top, UUSAYSize.control + UUSAYSpacing.xs * 2)
+                    Spacer()
                 }
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(50)
+                .allowsHitTesting(false)
+            }
 
-                // Full-width Liquid Glass Search Overlay (keeps peeking right workspace completely still!)
-                if store.isSidebarSearchActive {
-                    SidebarSearchOverlay()
-                        .transition(.opacity.combined(with: .scale(scale: 0.985)))
-                        .zIndex(35)
-                }
-
-                // Dynamic-Island-safe Top Toast Banner
-                if let toast = store.toast {
-                    VStack {
-                        ToastBannerView(toast: toast)
-                            .padding(.top, UUSAYSize.control + UUSAYSpacing.xs * 2)
-                        Spacer()
+            // Face ID / Passcode Lock Cover
+            if store.isLocked && store.isConnected {
+                VStack(spacing: 20) {
+                    UUSAYPrismMark(size: 72, accent: store.prefs.accentTheme.color)
+                    Text("UUSAY 已锁定")
+                        .font(.title3.weight(.semibold))
+                    Button {
+                        Task { await store.unlockWithBiometrics() }
+                    } label: {
+                        Label("验证身份解锁", systemImage: "faceid")
+                            .font(.body.weight(.semibold))
+                            .padding(.horizontal, 24)
+                            .padding(.vertical, 12)
+                            .background(Capsule().fill(store.prefs.accentTheme.color))
+                            .foregroundStyle(.white)
                     }
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(50)
-                    .allowsHitTesting(false)
+                    .buttonStyle(.plain)
                 }
-
-                // Face ID / Passcode Lock Cover
-                if store.isLocked && store.isConnected {
-                    VStack(spacing: 20) {
-                        UUSAYPrismMark(size: 72, accent: store.prefs.accentTheme.color)
-                        Text("UUSAY 已锁定")
-                            .font(.title3.weight(.semibold))
-                        Button {
-                            Task { await store.unlockWithBiometrics() }
-                        } label: {
-                            Label("验证身份解锁", systemImage: "faceid")
-                                .font(.body.weight(.semibold))
-                                .padding(.horizontal, 24)
-                                .padding(.vertical, 12)
-                                .background(Capsule().fill(store.prefs.accentTheme.color))
-                                .foregroundStyle(.white)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
-                    .zIndex(100)
-                    .task { await store.unlockWithBiometrics() }
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(UUSAYTheme.surfaceBackground(scheme).ignoresSafeArea())
+                .zIndex(100)
+                .task { await store.unlockWithBiometrics() }
             }
         }
         // Keep the entire drawer/workspace canvas geometrically fixed while the
@@ -208,11 +218,11 @@ public struct RootContainerView: View {
     private static let drawerMotion: Animation = .spring(response: 0.34, dampingFraction: 0.88)
 
     private func drawerDrag(sidebarWidth: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+        DragGesture(minimumDistance: 14, coordinateSpace: .global)
             .onChanged { val in
                 guard store.path.isEmpty, !store.isSidebarSearchActive else { return }
-                if !store.isSidebarOpen && val.startLocation.x > 34 { return }
-                guard abs(val.translation.width) > abs(val.translation.height) else { return }
+                if !store.isSidebarOpen && val.startLocation.x > 28 { return }
+                guard abs(val.translation.width) > abs(val.translation.height) * 1.25 else { return }
                 isDragging = true
                 let raw = val.translation.width
                 if store.isSidebarOpen {

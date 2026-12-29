@@ -152,7 +152,6 @@ public struct UUSAYUnifiedHeaderBar<Trailing: View>: View {
                 ZStack(alignment: .topTrailing) {
                     SidebarLinesIcon()
                         .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                        .contentShape(Circle())
                     if store.hasSidebarDot {
                         Circle()
                             .fill(store.sidebarDotColor)
@@ -160,10 +159,9 @@ public struct UUSAYUnifiedHeaderBar<Trailing: View>: View {
                             .offset(x: -7, y: 8)
                     }
                 }
+                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
             }
-            .buttonStyle(.plain)
-            .frame(minWidth: UUSAYSize.control, minHeight: UUSAYSize.control)
-            .uusayGlassCircle(interactive: true)
+            .buttonStyle(UUSAYGlassCircleButtonStyle())
             .accessibilityLabel("打开侧边栏")
 
         case .back:
@@ -175,11 +173,8 @@ public struct UUSAYUnifiedHeaderBar<Trailing: View>: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.primary)
                     .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
-            .frame(minWidth: UUSAYSize.control, minHeight: UUSAYSize.control)
-            .uusayGlassCircle(interactive: true)
+            .buttonStyle(UUSAYGlassCircleButtonStyle())
             .accessibilityLabel("返回")
 
         case .close:
@@ -191,11 +186,8 @@ public struct UUSAYUnifiedHeaderBar<Trailing: View>: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.primary)
                     .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
-            .frame(minWidth: UUSAYSize.control, minHeight: UUSAYSize.control)
-            .uusayGlassCircle(interactive: true)
+            .buttonStyle(UUSAYGlassCircleButtonStyle())
             .accessibilityLabel("关闭")
 
         case .none:

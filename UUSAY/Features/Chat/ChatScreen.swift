@@ -147,6 +147,13 @@ public struct ChatScreen: View {
                 bottomChrome
             }
 
+            // The orb must live in the full-screen layer, not inside the bottom
+            // safe-area bar: the bar's hosting container clips touches that fall
+            // outside its own bounds, leaving a visible but untappable button.
+            ChatScrollOrbLayer(model: scrollModel)
+                .ignoresSafeArea()
+                .zIndex(30)
+
             // Top bar is a plain top-aligned overlay instead of a safeAreaBar
             // inside the keyboard-ignored subtree: the ZStack itself already
             // starts at the status-bar inset, and keeping the bar out of
@@ -155,13 +162,6 @@ public struct ChatScreen: View {
                 .padding(.top, windowTopInset)
                 .frame(maxWidth: .infinity, alignment: .top)
                 .zIndex(31)
-
-            // The orb must live in the full-screen layer, not inside the bottom
-            // safe-area bar: the bar's hosting container clips touches that fall
-            // outside its own bounds, leaving a visible but untappable button.
-            ChatScrollOrbLayer(model: scrollModel)
-                .ignoresSafeArea()
-                .zIndex(30)
 
             plusMenuLayer
                 .zIndex(45)
@@ -317,7 +317,8 @@ public struct ChatScreen: View {
     private var floatingTopBar: some View {
         @Bindable var chat = store.chat
 
-        return HStack(spacing: UUSAYSpacing.xs) {
+        return GlassEffectContainer(spacing: UUSAYSpacing.xs) {
+            HStack(spacing: UUSAYSpacing.xs) {
                 // Left: Sidebar Orb (=) with subtle status dot
                 Button {
                     isInputFocused = false
@@ -329,7 +330,6 @@ public struct ChatScreen: View {
                     ZStack(alignment: .topTrailing) {
                         SidebarLinesIcon()
                             .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                            .contentShape(Circle())
                         if store.hasSidebarDot {
                             Circle()
                                 .fill(store.sidebarDotColor)
@@ -338,10 +338,9 @@ public struct ChatScreen: View {
                                 .offset(x: -7, y: 8)
                         }
                     }
+                    .frame(width: UUSAYSize.control, height: UUSAYSize.control)
                 }
-                .buttonStyle(.plain)
-                .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                .uusayGlassCircle(interactive: true, tint: topBarGlassTint)
+                .buttonStyle(UUSAYGlassCircleButtonStyle(tint: topBarGlassTint))
                 .accessibilityLabel("打开侧边栏")
 
                 // Main Liquid Glass menu anchored on the model/avatar capsule:
@@ -444,6 +443,7 @@ public struct ChatScreen: View {
                             .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(.primary)
                             .frame(width: UUSAYSize.control, height: UUSAYSize.control)
+                            .background(Color.black.opacity(0.001))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -507,11 +507,12 @@ public struct ChatScreen: View {
                 .tint(.primary)
                 .padding(.horizontal, UUSAYSpacing.xxs)
                 .frame(height: UUSAYSize.control)
-                .uusayGlassCapsule(interactive: true, tint: topBarGlassTint)
+                .uusayGlassCapsule(interactive: false, tint: topBarGlassTint)
             }
             .padding(.horizontal, UUSAYSpacing.md)
             .padding(.top, UUSAYSpacing.xs)
             .padding(.bottom, UUSAYSpacing.xs)
+        }
     }
 
     // MARK: - Calm Empty Draft State
@@ -762,15 +763,14 @@ private struct ChatScrollOrbLayer: View {
                         .font(.system(size: UUSAYSize.icon16, weight: .semibold))
                         .foregroundStyle(.primary)
                         .frame(width: UUSAYSize.control, height: UUSAYSize.control)
-                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .uusayGlassCircle(interactive: true)
+                .buttonStyle(UUSAYGlassCircleButtonStyle())
                 .position(x: geo.size.width / 2, y: orbCenterY(screenHeight: geo.size.height))
                 .transition(.scale(scale: 0.86).combined(with: .opacity))
                 .accessibilityLabel("回到底部")
             }
         }
+        .allowsHitTesting(show)
         .animation(UUSAYMotion.quick, value: show)
     }
 

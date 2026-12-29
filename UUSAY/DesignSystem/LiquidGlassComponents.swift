@@ -71,6 +71,60 @@ private struct UUSAYGlassModifier: ViewModifier {
     }
 }
 
+// MARK: - Native Liquid Glass Button Styles (outer Button owns tap; filled hit area)
+
+public struct UUSAYGlassCircleButtonStyle: ButtonStyle {
+    public let tint: Color?
+
+    public init(tint: Color? = nil) {
+        self.tint = tint
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        BodyView(configuration: configuration, tint: tint)
+    }
+
+    private struct BodyView: View {
+        let configuration: Configuration
+        let tint: Color?
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+        var body: some View {
+            configuration.label
+                .background(Circle().fill(Color.black.opacity(0.001)))
+                .uusayGlassCircle(interactive: true, tint: tint)
+                .opacity(reduceTransparency && configuration.isPressed ? 0.72 : 1.0)
+                .contentShape(Circle())
+        }
+    }
+}
+
+public struct UUSAYGlassCapsuleButtonStyle: ButtonStyle {
+    public let tint: Color?
+
+    public init(tint: Color? = nil) {
+        self.tint = tint
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        BodyView(configuration: configuration, tint: tint)
+    }
+
+    private struct BodyView: View {
+        let configuration: Configuration
+        let tint: Color?
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+        var body: some View {
+            configuration.label
+                .background(Capsule().fill(Color.black.opacity(0.001)))
+                .uusayGlassCapsule(interactive: true, tint: tint)
+                .opacity(reduceTransparency && configuration.isPressed ? 0.72 : 1.0)
+                .contentShape(Capsule())
+        }
+    }
+}
+
 // MARK: - Glass Orb Button (>= 44x44 pt HIG baseline)
 
 public struct GlassOrbButton: View {
@@ -104,7 +158,6 @@ public struct GlassOrbButton: View {
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(tint == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.white))
                     .frame(width: size, height: size)
-                    .contentShape(Circle())
 
                 if let badgeDotColor {
                     Circle()
@@ -114,10 +167,9 @@ public struct GlassOrbButton: View {
                         .offset(x: -7, y: 7)
                 }
             }
+            .frame(minWidth: UUSAYTheme.minTouchTarget, minHeight: UUSAYTheme.minTouchTarget)
         }
-        .buttonStyle(.plain)
-        .frame(minWidth: UUSAYTheme.minTouchTarget, minHeight: UUSAYTheme.minTouchTarget)
-        .uusayGlassCircle(interactive: true, tint: tint)
+        .buttonStyle(UUSAYGlassCircleButtonStyle(tint: tint))
         .accessibilityLabel(accessibilityLabel)
     }
 }
