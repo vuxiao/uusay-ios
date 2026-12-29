@@ -26,6 +26,7 @@ final class ChatScrollModel {
     @ObservationIgnored private var contentInsetObservation: NSKeyValueObservation?
     @ObservationIgnored private var isSettingInset = false
     @ObservationIgnored private var isJumpingToBottom = false
+    @ObservationIgnored private var isAutoFollowActive = true
     @ObservationIgnored private var settleTask: Task<Void, Never>?
 
     func attach(scrollView sv: UIScrollView) {
@@ -55,6 +56,11 @@ final class ChatScrollModel {
 
     func updateBottomDistance(_ distance: CGFloat) {
         bottomDistance = distance
+        if scrollView?.isDragging == true && distance > 28 {
+            isAutoFollowActive = false
+        } else if distance < 20 && !isJumpingToBottom {
+            isAutoFollowActive = true
+        }
         if isJumpingToBottom {
             if distance < 24 || scrollView?.isDragging == true {
                 isJumpingToBottom = false
@@ -67,6 +73,27 @@ final class ChatScrollModel {
             showScrollToBottom = true
         } else if showScrollToBottom && distance < 24 {
             showScrollToBottom = false
+        }
+    }
+
+    func followBottomIfPinned(animated: Bool) {
+        guard isAutoFollowActive, !isJumpingToBottom, let sv = scrollView else { return }
+        guard !sv.isTracking, !sv.isDragging, !sv.isDecelerating else { return }
+        let targetY = bottomContentOffsetY(for: sv)
+        let delta = targetY - sv.contentOffset.y
+        guard delta > 0.5 else { return }
+        if !animated || delta <= 42 {
+            sv.contentOffset.y = targetY
+        } else {
+            UIView.animate(
+                withDuration: 0.22,
+                delay: 0,
+                usingSpringWithDamping: 1.0,
+                initialSpringVelocity: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]
+            ) {
+                sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: targetY)
+            }
         }
     }
 
@@ -109,7 +136,7 @@ final class ChatScrollModel {
 
         let opening = extraScrollInset > previousInset
         let oldMaxY = bottomContentOffsetY(for: sv)
-        let wasNearBottom = (oldMaxY - sv.contentOffset.y) <= 44
+        let wasNearBottom = isAutoFollowActive || (oldMaxY - sv.contentOffset.y) <= 44
 
         let applyInsetAndOffset = {
             self.isSettingInset = true
@@ -147,6 +174,7 @@ final class ChatScrollModel {
     func jumpToBottom(animated: Bool) {
         settleTask?.cancel()
         settleTask = nil
+        isAutoFollowActive = true
         isJumpingToBottom = animated
         showScrollToBottom = false
         bottomDistance = 0
@@ -797,58 +825,47 @@ private struct ChatMessageArea<Placeholder: View>: View {
                 .onTapGesture(perform: onBackgroundTap)
 
             if chat.messages.isEmpty {
-                if chat.isLoadingSession {
-                    loadingSessionView
-                } else if chat.inputText.isEmpty {
-                    placeholder()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .onTapGesture(perform: onBackgroundTap)
-                        .transition(.opacity.combined(with: .scale(scale: 0.90, anchor: .center)))
+                Group {
+                    if chat.isLoadingSession {
+                        loadingSessionView
+                    } else if chat.inputText.isEmpty {
+                        placeholder()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                            .onTapGesture(perform: onBackgroundTap)
+                            .transition(.opacity.combined(with: .scale(scale: 0.90, anchor: .center)))
+                    }
                 }
+                .animation(.smooth(duration: 0.24), value: chat.inputText.isEmpty)
             } else {
                 ScrollViewReader { proxy in
+                    let split = max(0, chat.messages.count - 30)
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: UUSAYSpacing.lg) {
-                            ForEach(chat.messages) { msg in
-                                MessageRowView(
-                                    message: msg,
-                                    onToggleWork: {
-                                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                                            store.chat.toggleWorkExpanded(messageId: msg.id)
-                                        }
-                                    },
-                                    onEditUserMessage: {
-                                        HapticsEngine.button(store.prefs, style: .light)
-                                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                                            store.chat.beginEditing(messageId: msg.id)
-                                        }
-                                        onFocusInput()
-                                    },
-                                    onQuoteText: { selected in
-                                        HapticsEngine.button(store.prefs, style: .light)
-                                        let quoteBlock = selected
-                                            .components(separatedBy: "\n")
-                                            .prefix(6)
-                                            .map { "> \($0)" }
-                                            .joined(separator: "\n")
-                                        let cur = store.chat.inputText
-                                        store.chat.inputText = cur.isEmpty ? "\(quoteBlock)\n\n" : "\(cur)\n\(quoteBlock)\n\n"
-                                        onFocusInput()
-                                    },
-                                    onFork: {
-                                        Task { await store.chat.forkAt(messageId: msg.id, store: store) }
-                                    },
-                                    onRetry: {
-                                        Task { await store.chat.retryTurn(messageId: msg.id, store: store) }
+                        VStack(alignment: .leading, spacing: UUSAYSpacing.lg) {
+                            if split > 0 {
+                                LazyVStack(alignment: .leading, spacing: UUSAYSpacing.lg) {
+                                    ForEach(chat.messages[..<split]) { msg in
+                                        messageRow(for: msg)
                                     }
-                                )
-                                .equatable()
+                                }
+                            }
+                            // Keep the most recent 30 messages eager (non-lazy) so
+                            // active sends and streaming replies can NEVER be culled
+                            // into a blank white screen.
+                            VStack(alignment: .leading, spacing: UUSAYSpacing.lg) {
+                                ForEach(chat.messages[split...]) { msg in
+                                    messageRow(for: msg)
+                                }
                             }
                         }
                         .padding(.horizontal, UUSAYTheme.screenSideMargin)
                         .padding(.top, UUSAYSpacing.sm)
                         .padding(.bottom, UUSAYSpacing.xs)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { oldH, newH in
+                            if newH > oldH + 0.5 {
+                                model.followBottomIfPinned(animated: false)
+                            }
+                        }
                         .background(
                             ScrollViewFinder { sv in
                                 model.attach(scrollView: sv)
@@ -867,7 +884,6 @@ private struct ChatMessageArea<Placeholder: View>: View {
                     }
                     .contentMargins(.top, topContentInset, for: .scrollContent)
                     .ignoresSafeArea(.container, edges: [.top, .bottom])
-                    .defaultScrollAnchor(.bottom)
                     .scrollIndicators(.automatic)
                     .scrollDismissesKeyboard(.interactively)
                     .simultaneousGesture(
@@ -881,17 +897,14 @@ private struct ChatMessageArea<Placeholder: View>: View {
                     } action: { _, distance in
                         model.updateBottomDistance(distance)
                     }
-                    .onChange(of: chat.sessionId) { _, newId in
+                    .onChange(of: chat.sessionId) { oldId, newId in
+                        // When sending from a blank draft (nil -> newId), messages.count
+                        // and content-height follow already pin once; skip redundant jump.
+                        guard oldId != nil || !chat.isStreaming else { return }
                         model.updateBottomDistance(0)
                         sessionPinTask?.cancel()
                         sessionPinTask = Task { @MainActor in
                             await Task.yield()
-                            guard !Task.isCancelled, chat.sessionId == newId else { return }
-                            pinToBottom(proxy: proxy, animated: false)
-                            try? await Task.sleep(for: .milliseconds(70))
-                            guard !Task.isCancelled, chat.sessionId == newId else { return }
-                            pinToBottom(proxy: proxy, animated: false)
-                            try? await Task.sleep(for: .milliseconds(180))
                             guard !Task.isCancelled, chat.sessionId == newId else { return }
                             pinToBottom(proxy: proxy, animated: false)
                         }
@@ -899,11 +912,12 @@ private struct ChatMessageArea<Placeholder: View>: View {
                     .onChange(of: chat.messages.count) { oldCount, newCount in
                         guard newCount > oldCount else { return }
                         let sid = chat.sessionId
+                        model.isAutoFollowActive = true
                         countPinTask?.cancel()
                         countPinTask = Task { @MainActor in
                             await Task.yield()
                             guard !Task.isCancelled, chat.sessionId == sid else { return }
-                            pinToBottom(proxy: proxy, animated: false)
+                            model.followBottomIfPinned(animated: true)
                         }
                     }
                     .onAppear {
@@ -925,7 +939,43 @@ private struct ChatMessageArea<Placeholder: View>: View {
                 }
             }
         }
-        .animation(.smooth(duration: 0.28), value: chat.inputText.isEmpty)
+    }
+
+    @ViewBuilder
+    private func messageRow(for msg: DisplayMessage) -> some View {
+        MessageRowView(
+            message: msg,
+            onToggleWork: {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    store.chat.toggleWorkExpanded(messageId: msg.id)
+                }
+            },
+            onEditUserMessage: {
+                HapticsEngine.button(store.prefs, style: .light)
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                    store.chat.beginEditing(messageId: msg.id)
+                }
+                onFocusInput()
+            },
+            onQuoteText: { selected in
+                HapticsEngine.button(store.prefs, style: .light)
+                let quoteBlock = selected
+                    .components(separatedBy: "\n")
+                    .prefix(6)
+                    .map { "> \($0)" }
+                    .joined(separator: "\n")
+                let cur = store.chat.inputText
+                store.chat.inputText = cur.isEmpty ? "\(quoteBlock)\n\n" : "\(cur)\n\(quoteBlock)\n\n"
+                onFocusInput()
+            },
+            onFork: {
+                Task { await store.chat.forkAt(messageId: msg.id, store: store) }
+            },
+            onRetry: {
+                Task { await store.chat.retryTurn(messageId: msg.id, store: store) }
+            }
+        )
+        .equatable()
     }
 
     private func pinToBottom(proxy: ScrollViewProxy, animated: Bool) {

@@ -12,6 +12,8 @@ public enum AgentSSEEvent: Sendable {
     case subagentDone(id: String, ok: Bool, summary: String)
     case outboxHold(OutboxItemDTO)
     case outboxReceipt([OutboxItemDTO])
+    case approvalWait(outboxId: String, tool: String, reason: String, timeoutSecs: Int)
+    case approvalResolved(outboxId: String, status: String, summary: String)
     case ifc(integ: String)
     case verify(ok: Bool, output: String)
     case amsPhase(role: String, label: String)
@@ -25,8 +27,8 @@ public enum SSEStreamClient {
             let task = Task {
                 do {
                     let config = URLSessionConfiguration.default
-                    config.timeoutIntervalForRequest = 120
-                    config.timeoutIntervalForResource = 600
+                    config.timeoutIntervalForRequest = 360
+                    config.timeoutIntervalForResource = 1800
                     let session = URLSession(configuration: config)
                     defer { session.invalidateAndCancel() }
 
@@ -231,6 +233,19 @@ public enum SSEStreamClient {
                 return .outboxReceipt(env.receipts)
             }
             return nil
+        case "approval_wait", "approvalWait":
+            return .approvalWait(
+                outboxId: str("outbox_id", "outboxId", "id") ?? "",
+                tool: str("tool", "name") ?? "",
+                reason: str("reason") ?? "",
+                timeoutSecs: obj["timeout_secs"]?.intValue ?? obj["timeoutSecs"]?.intValue ?? 300
+            )
+        case "approval_resolved", "approvalResolved":
+            return .approvalResolved(
+                outboxId: str("outbox_id", "outboxId", "id") ?? "",
+                status: str("status") ?? "",
+                summary: str("summary", "result_summary") ?? ""
+            )
         case "ifc":
             if let integ = str("integ") {
                 return .ifc(integ: integ)

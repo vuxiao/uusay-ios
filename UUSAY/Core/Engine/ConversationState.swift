@@ -1,6 +1,106 @@
 import Foundation
 import SwiftUI
 
+/// Isolated streaming state for the active assistant turn.
+/// Mutating frozenBlocks/activeTailText/elapsedSeconds here NEVER copies the
+/// `[DisplayMessage]` array or invalidates completed history rows.
+@MainActor
+@Observable
+public final class LiveTailState {
+    public var messageId: String?
+    public var frozenBlocks: [MarkdownBlock] = []
+    public var activeTailText: String = ""
+    public var elapsedSeconds: Int = 0
+    public var statusHint: String = ""
+    public var isAwaitingApproval: Bool = false
+    public var awaitingOutboxId: String?
+
+    @ObservationIgnored public var fullRawText: String = ""
+    @ObservationIgnored private var nextBlockId: Int = 0
+
+    public init() {}
+
+    public func begin(messageId: String, statusHint: String) {
+        self.messageId = messageId
+        self.frozenBlocks = []
+        self.activeTailText = ""
+        self.fullRawText = ""
+        self.elapsedSeconds = 0
+        self.statusHint = statusHint
+        self.isAwaitingApproval = false
+        self.awaitingOutboxId = nil
+        self.nextBlockId = 0
+    }
+
+    public func appendChunk(_ chunk: String) {
+        guard !chunk.isEmpty else { return }
+        fullRawText += chunk
+        activeTailText += chunk
+        freezeCompletedPrefix()
+    }
+
+    public func clear() {
+        messageId = nil
+        frozenBlocks = []
+        activeTailText = ""
+        fullRawText = ""
+        elapsedSeconds = 0
+        statusHint = ""
+        isAwaitingApproval = false
+        awaitingOutboxId = nil
+        nextBlockId = 0
+    }
+
+    private func freezeCompletedPrefix() {
+        guard activeTailText.contains("\n") else { return }
+        let normalized = activeTailText.replacingOccurrences(of: "\r\n", with: "\n")
+        var inFence = false
+        var cursor = normalized.startIndex
+        var lastSafeSplit: String.Index?
+
+        while cursor < normalized.endIndex {
+            let lineEnd = normalized[cursor...].firstIndex(of: "\n") ?? normalized.endIndex
+            let trimmed = normalized[cursor..<lineEnd].trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                inFence.toggle()
+            } else if !inFence && trimmed.isEmpty && lineEnd < normalized.endIndex {
+                lastSafeSplit = normalized.index(after: lineEnd)
+            }
+            if lineEnd == normalized.endIndex { break }
+            cursor = normalized.index(after: lineEnd)
+        }
+
+        guard let split = lastSafeSplit else { return }
+        let prefix = String(normalized[..<split])
+        let remainder = String(normalized[split...])
+        guard !prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+
+        let parsed = MarkdownBlockParser.parse(prefix)
+        if !parsed.isEmpty {
+            var appended: [MarkdownBlock] = []
+            appended.reserveCapacity(parsed.count)
+            for block in parsed {
+                appended.append(reindexed(block, id: nextBlockId))
+                nextBlockId += 1
+            }
+            frozenBlocks.append(contentsOf: appended)
+        }
+        activeTailText = remainder
+    }
+
+    private func reindexed(_ block: MarkdownBlock, id: Int) -> MarkdownBlock {
+        switch block {
+        case .heading(_, let level, let text): return .heading(id: id, level: level, text: text)
+        case .paragraph(_, let text): return .paragraph(id: id, text: text)
+        case .codeBlock(_, let language, let code): return .codeBlock(id: id, language: language, code: code)
+        case .listItem(_, let marker, let text): return .listItem(id: id, marker: marker, text: text)
+        case .blockquote(_, let text): return .blockquote(id: id, text: text)
+        case .table(_, let headers, let rows): return .table(id: id, headers: headers, rows: rows)
+        case .divider: return .divider(id: id)
+        }
+    }
+}
+
 /// One conversation's complete runtime state. The chat screen only projects the
 /// active state; background streams keep mutating their own state after the user
 /// switches away, so returning to a conversation never requires a network round-trip
@@ -19,6 +119,7 @@ public final class ConversationState {
     public var currentPhaseLabel = ""
     public var isLoadingSession = false
     public var hasLoadedOnce = false
+    public let liveTail = LiveTailState()
 
     @ObservationIgnored var streamTask: Task<Void, Never>?
     @ObservationIgnored var timerTask: Task<Void, Never>?

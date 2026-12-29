@@ -150,13 +150,24 @@ public struct MessageRowView: View {
     }
 
     private var assistantRow: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let liveTail = store.chat.activeState.liveTail
+        let isLiveTail = message.isStreaming && liveTail.messageId == message.id
+
+        return VStack(alignment: .leading, spacing: 10) {
             // A streaming assistant bubble must always have a visible anchor,
             // even when the user hides thinking/tool details, otherwise the
             // placeholder is zero-height and the chat looks empty.
             let hasWork = !message.workSteps.isEmpty || !message.subagents.isEmpty || message.isStreaming
             if hasWork && (store.chat.showToolCalls || store.chat.showThinking || message.isStreaming) {
-                workDisclosureBar
+                if isLiveTail {
+                    LiveWorkDisclosureBar(
+                        liveTail: liveTail,
+                        message: message,
+                        onToggleWork: onToggleWork
+                    )
+                } else {
+                    workDisclosureBar
+                }
             }
 
             if !message.subagents.isEmpty && (message.isWorkExpanded || message.subagents.contains(where: { !$0.done })) {
@@ -169,14 +180,16 @@ public struct MessageRowView: View {
                 InlineApprovalCardView(item: item)
             }
 
-            if !message.content.isEmpty {
+            if isLiveTail {
+                LiveStreamingBodyView(
+                    liveTail: liveTail,
+                    chatStyle: store.prefs.chatStyle,
+                    textScale: store.prefs.textScale,
+                    onQuote: onQuoteText
+                )
+            } else if !message.content.isEmpty {
                 let rendered = Group {
                     if message.isStreaming {
-                        // While tokens stream, render one lightweight Text view.
-                        // Re-parsing Markdown blocks + measuring a UITextView for
-                        // every block on every frame is what caused the text to
-                        // stutter out in chunks. Full Markdown is parsed once when
-                        // the stream finishes (finishStream -> reparse()).
                         Text(message.content)
                             .font(.system(size: 16 * store.prefs.textScale))
                             .foregroundStyle(.primary)
@@ -457,24 +470,178 @@ private struct SubagentCardView: View {
     }
 }
 
+// MARK: - Isolated Live Streaming Views (zero [DisplayMessage] invalidation per token)
+
+private struct LiveWorkDisclosureBar: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    let liveTail: LiveTailState
+    let message: DisplayMessage
+    let onToggleWork: () -> Void
+
+    var body: some View {
+        let awaiting = liveTail.isAwaitingApproval
+        let hint = liveTail.statusHint.isEmpty ? "正在思考..." : liveTail.statusHint
+        let summary = liveTail.elapsedSeconds > 0 ? "\(hint) · \(liveTail.elapsedSeconds)s" : hint
+
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: onToggleWork) {
+                HStack(spacing: 8) {
+                    if awaiting {
+                        Image(systemName: "pause.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    } else {
+                        BreathingDotsView(color: store.prefs.accentTheme.color)
+                    }
+
+                    Text(summary)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(awaiting ? Color.orange : Color.primary)
+                        .lineLimit(1)
+
+                    Image(systemName: message.isWorkExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if message.isWorkExpanded && !message.workSteps.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(message.workSteps) { step in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                if step.ok == nil {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: step.outboxHold ? "pause.circle.fill" : (step.ok == true ? "checkmark.circle.fill" : "xmark.circle.fill"))
+                                        .font(.caption)
+                                        .foregroundStyle(step.outboxHold ? .orange : (step.ok == true ? .green : .red))
+                                }
+                                Text(ChatViewModel.friendlyToolName(step.tool))
+                                    .font(.caption.weight(.semibold))
+                                if let dur = step.durationMs {
+                                    Text("\(dur)ms")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                Spacer()
+                            }
+                            if !step.argsPreview.isEmpty {
+                                Text(step.argsPreview)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(3)
+                            }
+                            if !step.outputPreview.isEmpty {
+                                Text(step.outputPreview)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(5)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(UUSAYTheme.subtleFill(scheme))
+                        )
+                    }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+}
+
+private struct LiveStreamingBodyView: View {
+    @Environment(\.colorScheme) private var scheme
+    let liveTail: LiveTailState
+    let chatStyle: ChatDisplayStyle
+    let textScale: Double
+    let onQuote: (String) -> Void
+
+    var body: some View {
+        let hasFrozen = !liveTail.frozenBlocks.isEmpty
+        let hasTail = !liveTail.activeTailText.isEmpty
+        if hasFrozen || hasTail {
+            let content = VStack(alignment: .leading, spacing: 10) {
+                if hasFrozen {
+                    ForEach(liveTail.frozenBlocks) { block in
+                        MarkdownBlockView(block: block, onQuote: onQuote)
+                    }
+                }
+                if hasTail {
+                    let tail = liveTail.activeTailText
+                    let attr = (try? AttributedString(
+                        markdown: tail,
+                        options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+                    )) ?? AttributedString(tail)
+                    Text(attr)
+                        .font(.system(size: 16 * textScale))
+                        .foregroundStyle(.primary)
+                        .lineSpacing(4.5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentTransition(.identity)
+                        .textSelection(.enabled)
+                }
+            }
+            if chatStyle == .bubbles {
+                content
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(UUSAYTheme.cardBackground(scheme))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(UUSAYTheme.cardStroke(scheme), lineWidth: 0.75)
+                    )
+            } else {
+                content
+            }
+        }
+    }
+}
+
 // MARK: - Inline 3-Option Approval Card
 
 public struct InlineApprovalCardView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
+    @State private var isSubmitting = false
     let item: OutboxItemDTO
 
     public init(item: OutboxItemDTO) {
         self.item = item
     }
 
+    private var statusIcon: (String, Color) {
+        if item.isPending { return ("pause.circle.fill", .orange) }
+        switch item.status {
+        case "committed", "rolled_back": return ("checkmark.shield.fill", .green)
+        case "rejected", "failed", "rollback_failed": return ("xmark.shield.fill", .red)
+        default: return ("checkmark.shield", .secondary)
+        }
+    }
+
     public var body: some View {
+        let icon = statusIcon
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: item.isPending ? "shield.lefthalf.filled" : "checkmark.shield")
-                    .foregroundStyle(item.isPending ? .orange : .secondary)
-                Text(item.isPending ? "需要你的确认" : item.statusLabel)
+                Image(systemName: icon.0)
+                    .foregroundStyle(icon.1)
+                Text(item.isPending ? "已暂停 · 等待确认" : item.statusLabel)
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(item.isPending ? Color.orange : Color.primary)
+                if isSubmitting {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
                 Spacer()
                 Text(item.effectLabel)
                     .font(.caption2.weight(.semibold))
@@ -518,7 +685,12 @@ public struct InlineApprovalCardView: View {
             if item.isPending {
                 HStack(spacing: 8) {
                     Button {
-                        Task { await store.chat.approveOutbox(item, allowSession: false, store: store) }
+                        guard !isSubmitting else { return }
+                        isSubmitting = true
+                        Task { @MainActor in
+                            defer { isSubmitting = false }
+                            await store.chat.approveOutbox(item, allowSession: false, store: store)
+                        }
                     } label: {
                         Text("允许一次")
                             .font(.caption.weight(.semibold))
@@ -529,9 +701,15 @@ public struct InlineApprovalCardView: View {
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .disabled(isSubmitting)
 
                     Button {
-                        Task { await store.chat.approveOutbox(item, allowSession: true, store: store) }
+                        guard !isSubmitting else { return }
+                        isSubmitting = true
+                        Task { @MainActor in
+                            defer { isSubmitting = false }
+                            await store.chat.approveOutbox(item, allowSession: true, store: store)
+                        }
                     } label: {
                         Text("本对话始终")
                             .font(.caption.weight(.semibold))
@@ -542,9 +720,15 @@ public struct InlineApprovalCardView: View {
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .disabled(isSubmitting)
 
                     Button {
-                        Task { await store.chat.rejectOutbox(item, store: store) }
+                        guard !isSubmitting else { return }
+                        isSubmitting = true
+                        Task { @MainActor in
+                            defer { isSubmitting = false }
+                            await store.chat.rejectOutbox(item, store: store)
+                        }
                     } label: {
                         Text("拒绝")
                             .font(.caption.weight(.semibold))
@@ -555,10 +739,18 @@ public struct InlineApprovalCardView: View {
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .disabled(isSubmitting)
                 }
+                .opacity(isSubmitting ? 0.6 : 1.0)
+
                 if item.reason.contains("untrusted"), store.chat.sessionId != nil {
                     Button {
-                        Task { await store.chat.endorseCurrentSession(store: store) }
+                        guard !isSubmitting else { return }
+                        isSubmitting = true
+                        Task { @MainActor in
+                            defer { isSubmitting = false }
+                            await store.chat.endorseCurrentSession(store: store)
+                        }
                     } label: {
                         Label("信任当前对话（解除低信任锁定）", systemImage: "checkmark.seal")
                             .font(.caption.weight(.medium))
@@ -568,6 +760,8 @@ public struct InlineApprovalCardView: View {
                             .foregroundStyle(store.prefs.accentTheme.color)
                     }
                     .buttonStyle(.plain)
+                    .disabled(isSubmitting)
+                    .opacity(isSubmitting ? 0.6 : 1.0)
                 }
             }
         }
@@ -578,7 +772,7 @@ public struct InlineApprovalCardView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(item.isPending ? Color.orange.opacity(0.42) : UUSAYTheme.cardStroke(scheme), lineWidth: 1)
+                .strokeBorder(item.isPending ? Color.orange.opacity(0.45) : UUSAYTheme.cardStroke(scheme), lineWidth: 1)
         )
     }
 }

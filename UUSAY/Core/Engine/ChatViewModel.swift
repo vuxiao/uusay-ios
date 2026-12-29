@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -614,6 +615,7 @@ public final class ChatViewModel {
             elapsedSeconds: 0,
             statusHint: "正在思考..."
         ))
+        state.liveTail.begin(messageId: assistantId, statusHint: "正在思考...")
 
         let turnId = UUID()
         state.activeTurnId = turnId
@@ -666,28 +668,40 @@ public final class ChatViewModel {
 
                     switch event {
                     case .phase(let ph):
-                        state.isThinkingPhase = (ph == "thinking" || ph == "executing")
-                        let label = ph == "thinking" ? "正在思考..." : (ph == "executing" ? "正在执行操作..." : ph)
-                        state.currentPhaseLabel = label
-                        state.messages[idx].statusHint = label
+                        if ph == "awaiting_approval" {
+                            state.isThinkingPhase = false
+                            state.liveTail.isAwaitingApproval = true
+                            state.currentPhaseLabel = "等待你的确认"
+                            state.liveTail.statusHint = "已暂停，等待你的确认"
+                        } else {
+                            state.isThinkingPhase = (ph == "thinking" || ph == "executing")
+                            if ph == "executing" || ph == "thinking" {
+                                state.liveTail.isAwaitingApproval = false
+                                state.liveTail.awaitingOutboxId = nil
+                            }
+                            let label = ph == "thinking" ? "正在思考..." : (ph == "executing" ? "正在执行操作..." : ph)
+                            state.currentPhaseLabel = label
+                            state.liveTail.statusHint = label
+                        }
 
                     case .status(let txt):
                         if !txt.isEmpty {
                             state.currentPhaseLabel = txt
-                            state.messages[idx].statusHint = txt
+                            state.liveTail.statusHint = txt
                         }
 
                     case .amsPhase(_, let label):
                         if !label.isEmpty {
                             state.currentPhaseLabel = "协作阶段 · \(label)"
-                            state.messages[idx].statusHint = "协作 · \(label)"
+                            state.liveTail.statusHint = "协作 · \(label)"
                         }
 
                     case .delta(let text):
                         state.isThinkingPhase = false
+                        state.liveTail.isAwaitingApproval = false
                         if shouldStream {
-                            // Coalesce tokens; a 30fps flush loop applies them in batches so
-                            // SwiftUI/Markdown layout never runs once per token.
+                            // Coalesce tokens; a time-delta display loop feeds LiveTailState
+                            // without touching the [DisplayMessage] array.
                             state.streamBuffer += text
                             state.streamMessageId = assistantId
                         } else {
@@ -697,7 +711,7 @@ public final class ChatViewModel {
                     case .toolStart(let tid, let name, let args):
                         state.isThinkingPhase = true
                         state.currentPhaseLabel = "正在调用 \(Self.friendlyToolName(name))"
-                        state.messages[idx].statusHint = state.currentPhaseLabel
+                        state.liveTail.statusHint = state.currentPhaseLabel
                         state.messages[idx].workSteps.append(WorkStepItem(
                             id: tid,
                             tool: name,
@@ -751,12 +765,36 @@ public final class ChatViewModel {
                         }
 
                     case .outboxHold(let item):
-                        state.messages[idx].outboxItems.append(item)
+                        if !state.messages[idx].outboxItems.contains(where: { $0.id == item.id }) {
+                            state.messages[idx].outboxItems.append(item)
+                        }
                         if !store.outboxItems.contains(where: { $0.id == item.id }) {
                             store.outboxItems.insert(item, at: 0)
                         }
+                        state.isThinkingPhase = false
+                        state.liveTail.isAwaitingApproval = true
+                        state.liveTail.awaitingOutboxId = item.id
                         state.currentPhaseLabel = "等待你的确认"
-                        state.messages[idx].statusHint = "等待你的确认"
+                        state.liveTail.statusHint = "已暂停，等待你的确认"
+
+                    case .approvalWait(let outboxId, _, _, _):
+                        state.isThinkingPhase = false
+                        state.liveTail.isAwaitingApproval = true
+                        state.liveTail.awaitingOutboxId = outboxId
+                        state.currentPhaseLabel = "等待你的确认"
+                        state.liveTail.statusHint = "已暂停，等待你的确认"
+
+                    case .approvalResolved(let outboxId, let status, let summary):
+                        state.liveTail.isAwaitingApproval = false
+                        state.liveTail.awaitingOutboxId = nil
+                        state.liveTail.statusHint = status == "rejected" ? "已拒绝，正在调整..." : "已收到确认，继续执行..."
+                        state.currentPhaseLabel = state.liveTail.statusHint
+                        self?.updateOutboxStatus(
+                            state: state,
+                            id: outboxId,
+                            newStatus: status,
+                            resultSummary: summary.isEmpty ? nil : summary
+                        )
 
                     case .outboxReceipt(let items):
                         for r in items {
@@ -766,6 +804,10 @@ public final class ChatViewModel {
                                 newStatus: r.status,
                                 resultSummary: r.resultSummary.isEmpty ? nil : r.resultSummary
                             )
+                            if state.liveTail.awaitingOutboxId == r.id {
+                                state.liveTail.isAwaitingApproval = false
+                                state.liveTail.awaitingOutboxId = nil
+                            }
                         }
                         Task { await store.refreshOutboxOnly() }
 
@@ -788,23 +830,22 @@ public final class ChatViewModel {
                     case .error(let msg):
                         if !msg.isEmpty {
                             if !shouldStream && !bufferedDelta.isEmpty {
-                                state.messages[idx].content += bufferedDelta
+                                state.liveTail.appendChunk(bufferedDelta)
                                 bufferedDelta = ""
                             } else if shouldStream {
                                 self?.flushStreamBuffer(state: state)
                             }
-                            state.messages[idx].content += (state.messages[idx].content.isEmpty ? "" : "\n\n") + "错误：\(msg)"
-                            state.messages[idx].reparse()
+                            let prefix = state.liveTail.fullRawText.isEmpty ? "" : "\n\n"
+                            state.liveTail.appendChunk("\(prefix)错误：\(msg)")
                         }
 
                     case .done:
                         if !shouldStream && !bufferedDelta.isEmpty {
-                            state.messages[idx].content += bufferedDelta
+                            state.liveTail.appendChunk(bufferedDelta)
                             bufferedDelta = ""
                         } else if shouldStream {
                             self?.flushStreamBuffer(state: state)
                         }
-                        state.messages[idx].reparse()
                     }
                 }
                 guard let self else { return }
@@ -812,9 +853,8 @@ public final class ChatViewModel {
                     self.finishStream(state: state, assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId, userStopped: true)
                     return
                 }
-                if !shouldStream && !bufferedDelta.isEmpty,
-                   let idx = state.messages.firstIndex(where: { $0.id == assistantId }) {
-                    state.messages[idx].content += bufferedDelta
+                if !shouldStream && !bufferedDelta.isEmpty {
+                    state.liveTail.appendChunk(bufferedDelta)
                 }
                 self.finishStream(state: state, assistantId: assistantId, sessionId: activeSessionId, store: store, errorText: nil, turnId: turnId)
             } catch {
@@ -898,46 +938,51 @@ public final class ChatViewModel {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let state, state.isStreaming, let start = state.turnStartedAt else { break }
-                if let idx = state.messages.firstIndex(where: { $0.id == assistantId }) {
-                    state.messages[idx].elapsedSeconds = Int(Date().timeIntervalSince(start))
+                if state.liveTail.messageId == assistantId {
+                    state.liveTail.elapsedSeconds = Int(Date().timeIntervalSince(start))
                 }
             }
         }
     }
 
-    /// Reveals streamed text at display refresh cadence instead of dumping the
-    /// whole pending SSE buffer at once. A small adaptive slice keeps small
-    /// trickles advancing every frame and drains larger bursts smoothly, while
-    /// skipping Markdown re-parsing until the reply finishes.
+    /// Smoothly drains streamed tokens on grapheme boundaries using elapsed wall
+    /// time into `LiveTailState`, keeping `[DisplayMessage]` immutable mid-stream.
     private func startFlushLoop(for state: ConversationState, assistantId: String) {
         state.flushTask?.cancel()
         state.flushTask = Task { [weak state] in
+            var lastTime = CACurrentMediaTime()
+            var carry: Double = 0
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(16))
+                try? await Task.sleep(for: .milliseconds(12))
                 guard let state, state.isStreaming else { break }
-                guard state.streamMessageId == assistantId, !state.streamBuffer.isEmpty else { continue }
-                guard let idx = state.messages.firstIndex(where: { $0.id == assistantId }) else { continue }
-
+                let now = CACurrentMediaTime()
+                let dt = min(0.05, max(0.008, now - lastTime))
+                lastTime = now
+                guard state.streamMessageId == assistantId, !state.streamBuffer.isEmpty else {
+                    carry = 0
+                    continue
+                }
                 let pending = state.streamBuffer
-                let budget = max(1, min(48, pending.count / 8))
-                let cut = pending.index(pending.startIndex, offsetBy: budget)
+                let ratePerSec = min(420.0, max(36.0, Double(pending.count) * 10.0))
+                carry += ratePerSec * dt
+                let count = Int(carry)
+                guard count > 0 else { continue }
+                carry -= Double(count)
+                let take = min(pending.count, count)
+                let cut = pending.index(pending.startIndex, offsetBy: take)
                 let chunk = String(pending[..<cut])
                 state.streamBuffer = String(pending[cut...])
-                state.messages[idx].content += chunk
+                state.liveTail.appendChunk(chunk)
             }
         }
     }
 
-    /// Drains everything still buffered without rebuilding Markdown blocks.
-    /// Callers reparse the message once the turn has actually finished (or
-    /// right after appending an error line).
+    /// Drains any remaining buffered tokens into `LiveTailState`.
     private func flushStreamBuffer(state: ConversationState) {
         guard !state.streamBuffer.isEmpty else { return }
         let chunk = state.streamBuffer
         state.streamBuffer = ""
-        guard let id = state.streamMessageId,
-              let idx = state.messages.firstIndex(where: { $0.id == id }) else { return }
-        state.messages[idx].content += chunk
+        state.liveTail.appendChunk(chunk)
     }
 
     private func finishStream(state: ConversationState, assistantId: String, sessionId: String, store: AppStore, errorText: String?, turnId: UUID, userStopped: Bool = false) {
@@ -957,8 +1002,20 @@ public final class ChatViewModel {
         }
         store.runningSessionIDs.remove(sessionId)
 
+        let streamedRaw = state.liveTail.messageId == assistantId ? state.liveTail.fullRawText : ""
+        let elapsed = state.liveTail.messageId == assistantId ? state.liveTail.elapsedSeconds : 0
+        if state.liveTail.messageId == assistantId {
+            state.liveTail.clear()
+        }
+
         if let idx = state.messages.firstIndex(where: { $0.id == assistantId }) {
             state.messages[idx].isStreaming = false
+            if !streamedRaw.isEmpty {
+                state.messages[idx].content = streamedRaw
+            }
+            if elapsed > 0 {
+                state.messages[idx].elapsedSeconds = elapsed
+            }
             if let errorText, !errorText.isEmpty, !userStopped {
                 state.messages[idx].content += (state.messages[idx].content.isEmpty ? "" : "\n\n") + "连接中断：\(errorText)"
             }
